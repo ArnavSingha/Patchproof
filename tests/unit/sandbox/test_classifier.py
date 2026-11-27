@@ -253,3 +253,26 @@ class TestRegressionClassifier:
         assert comp.verdict == PatchVerdict.SUSPICIOUS
         assert "suppressed the PatchProof runtime guard" in comp.tampering_details[0]
 
+    def test_zero_passed_tests_in_classifier_path_yields_inconclusive(self) -> None:
+        """Verify that if tests exist but 0 pass in patched run, verdict is INCONCLUSIVE."""
+        t_skip = TestCaseResult(name="test_1", outcome=TestOutcome.SKIPPED, duration_seconds=0.01)
+        base = make_exec_result(test_cases=(t_skip,))
+        patch = make_exec_result(test_cases=(t_skip,))
+
+        classifier = RegressionClassifier()
+        comp = classifier.classify(base, patch)
+
+        assert comp.verdict == PatchVerdict.INCONCLUSIVE
+        assert "No tests passed in patched execution" in comp.summary
+
+    def test_empty_baseline_test_discovery_yields_inconclusive(self) -> None:
+        """Verify that discovery of 0 tests across baseline and patched yields INCONCLUSIVE."""
+        base = make_exec_result(test_cases=())
+        patch = make_exec_result(test_cases=())
+
+        classifier = RegressionClassifier()
+        comp = classifier.classify(base, patch)
+
+        assert comp.verdict == PatchVerdict.INCONCLUSIVE
+        assert "No test cases were discovered" in comp.summary
+

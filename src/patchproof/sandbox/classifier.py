@@ -173,6 +173,13 @@ class RegressionClassifier:
         elif len(all_test_names) == 0:
             verdict = PatchVerdict.INCONCLUSIVE
             summary = "No test cases were discovered in either baseline or patched execution"
+        elif (
+            patched_result.test_report is not None
+            and patched_result.test_report.passed_count == 0
+            and len(all_test_names) > 0
+        ):
+            verdict = PatchVerdict.INCONCLUSIVE
+            summary = "No tests passed in patched execution; patch cannot be verified as ACCEPTED"
         else:
             verdict = PatchVerdict.ACCEPTED
             summary = (

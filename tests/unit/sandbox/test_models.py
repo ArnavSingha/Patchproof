@@ -449,3 +449,24 @@ class TestComparativeExecutionResult:
                 verdict=PatchVerdict.ACCEPTED,  # Inconsistent with collection failure!
                 collection_failure_occurred=True,
             )
+
+    def test_direct_construction_empty_comparisons_zero_passed_raises(self) -> None:
+        """Constructing ACCEPTED directly with empty test_comparisons and passed=0 raises."""
+        exec_res = ExecutionResult(
+            exit_code=0,
+            stdout="",
+            duration_seconds=0.1,
+            test_report=TestRunReport(
+                test_cases=(),
+                exit_code=0,
+                duration_seconds=0.1,
+                total_collected=3,
+            ),
+        )
+        with pytest.raises(SandboxSecurityError, match="zero tests passed"):
+            ComparativeExecutionResult(
+                baseline_result=exec_res,
+                patched_result=exec_res,
+                verdict=PatchVerdict.ACCEPTED,
+                test_comparisons=(),
+            )
