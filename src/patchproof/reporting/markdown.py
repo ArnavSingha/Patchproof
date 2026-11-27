@@ -6,12 +6,16 @@ including verdict badges, Anti-Cheat integrity audits, and cryptographic attesta
 
 from __future__ import annotations
 
+from typing import Any
+
+from patchproof.core.mutator import DifferentialMutationReport
 from patchproof.models.sandbox import (
     ComparativeExecutionResult,
     PatchVerdict,
     RegressionClassification,
 )
 from patchproof.reporting.certificate import ProofCertificate
+from patchproof.reporting.sbom import DependencyDiff
 
 MARKER_COMMENT = "<!-- patchproof-attestation-marker -->"
 
@@ -20,6 +24,9 @@ def generate_markdown_summary(
     result: ComparativeExecutionResult,
     cert: ProofCertificate | None = None,
     patch_content: str | None = None,
+    in_toto_statement: dict[str, Any] | None = None,
+    sbom_diff: DependencyDiff | None = None,
+    mutation_report: DifferentialMutationReport | None = None,
 ) -> str:
     """Generate GitHub Flavored Markdown summary card for PR comments and CI summaries."""
     lines: list[str] = [MARKER_COMMENT]
@@ -80,11 +87,40 @@ def generate_markdown_summary(
     lines.append("| **Isolation Sandbox** | Docker (`--network none`, read-only root) | 🔒 |")
 
     if cert is not None:
-        lines.append(f"| **Proof Attestation** | HMAC-SHA256: `{cert.signature[:16]}...` | 📜 |")
+        lines.append(
+            f"| **Proof Attestation** | {cert.algorithm}: `{cert.signature[:16]}...` | 📜 |"
+        )
+
+    if in_toto_statement is not None:
+        lines.append(
+            "| **in-toto & SLSA v1.0** | Predicate: `https://slsa.dev/provenance/v1` | 🛡️ |"
+        )
+
+    if mutation_report is not None:
+        score_val = f"{mutation_report.mutation_score:.1f}%"
+        kill_info = f"{mutation_report.killed_mutants}/{mutation_report.total_mutants} killed"
+        lines.append(f"| **Differential Mutation** | Score: `{score_val}` ({kill_info}) | 🧬 |")
 
     lines.append("")
 
-    # 3. Anti-Cheat Violations Section (if any)
+    # 3. Supply-Chain SBOM Drift (if any)
+    if sbom_diff is not None and sbom_diff.has_modifications:
+        lines.append(
+            "<details open><summary>📦 <b>Supply-Chain Dependency Drift Detected</b></summary>\n"
+        )
+        if sbom_diff.added:
+            lines.append(f"- **Added Packages:** {', '.join(f'`{p}`' for p in sbom_diff.added)}")
+        if sbom_diff.removed:
+            rem_list = ", ".join(f"`{p}`" for p in sbom_diff.removed)
+            lines.append(f"- **Removed Packages:** {rem_list}")
+        if sbom_diff.modified:
+            mod_strs = [
+                f"`{m.package}` ({m.old_spec} -> {m.new_spec})" for m in sbom_diff.modified
+            ]
+            lines.append(f"- **Modified Versions:** {', '.join(mod_strs)}")
+        lines.append("</details>\n")
+
+    # 4. Anti-Cheat Violations Section (if any)
     if result.test_tampering_detected and result.tampering_details:
         lines.append("<details open><summary>🚨 <b>Anti-Cheat Tampering Violations</b></summary>\n")
         lines.append(

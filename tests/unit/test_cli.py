@@ -23,6 +23,7 @@ from patchproof.models.sandbox import (
     ExecutionResult,
     PatchVerdict,
     RegressionClassification,
+    TestCaseResult,
     TestOutcome,
     TestRunReport,
 )
@@ -40,11 +41,12 @@ def make_mock_result(
     comparisons: tuple[ComparativeTestCase, ...] = (),
 ) -> ComparativeExecutionResult:
     """Helper to synthesize ComparativeExecutionResult for CLI testing."""
+    pass_case = TestCaseResult(name="test_dummy", outcome=TestOutcome.PASS, duration_seconds=0.1)
     dummy_exec = ExecutionResult(
         exit_code=0 if verdict == PatchVerdict.ACCEPTED else 1,
         duration_seconds=0.5,
         test_report=TestRunReport(
-            test_cases=(),
+            test_cases=(pass_case,) if verdict == PatchVerdict.ACCEPTED else (),
             exit_code=0,
             duration_seconds=0.5,
             total_collected=1,
@@ -871,6 +873,61 @@ class TestCliReporting:
         cert_ret = main(["verify-cert", str(cert_file), "--public-key", str(pub_path)])
         assert cert_ret == ExitCode.ACCEPTED
 
+    @patch("patchproof.cli.ComparativeRunner")
+    def test_verify_and_verify_attestation_in_toto_roundtrip(
+        self,
+        mock_runner_cls: MagicMock,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        """Roundtrip verification using --in-toto and verify-attestation --public-key."""
+        keys_dir = tmp_path / "keys"
+        main(["keygen", "--out-dir", str(keys_dir), "--name", "attest_key"])
+        priv_path = keys_dir / "attest_key.pem"
+        pub_path = keys_dir / "attest_key.pub"
+
+        patch_file = tmp_path / "test.patch"
+        patch_file.write_text("--- a/bar.py\n+++ b/bar.py\n@@ -1 +1 @@\n-1\n+2\n")
+        attest_file = tmp_path / "in-toto.dsse.json"
+
+        mock_runner = MagicMock()
+        mock_result = MagicMock(
+            verdict=PatchVerdict.ACCEPTED,
+            summary="Clean preservation",
+            introduced_regressions_count=0,
+            resolved_defects_count=0,
+            removed_tests_count=0,
+            suppressed_tests_count=0,
+            test_tampering_detected=False,
+            tampering_details=(),
+            test_comparisons=(),
+            baseline_result=MagicMock(
+                exit_code=0, stdout="", duration_seconds=0.01, test_report=None
+            ),
+            patched_result=MagicMock(
+                exit_code=0, stdout="", duration_seconds=0.01, stderr="", test_report=None
+            ),
+        )
+        mock_runner.run.return_value = mock_result
+        mock_runner_cls.return_value = mock_runner
+
+        ret = main([
+            "verify",
+            str(patch_file),
+            "--repo",
+            str(tmp_path),
+            "--in-toto",
+            str(attest_file),
+            "--private-key",
+            str(priv_path),
+            "--signer-identity",
+            "ci.patchproof.io/runner",
+        ])
+        assert ret == ExitCode.ACCEPTED
+        assert attest_file.is_file()
+
+        attest_ret = main(["verify-attestation", str(attest_file), "--public-key", str(pub_path)])
+        assert attest_ret == ExitCode.ACCEPTED
+
 
 def test_cli_factory_evaluate_contained(
     tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
@@ -930,5 +987,52 @@ def test_cli_factory_run_success(
     assert data["status"] == "passed"
     assert data["lineage"] == "lineage_a"
     assert data["shipped_to_production"] is True
+
+
+def test_cli_eval_benchmark(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Test eval-benchmark CLI subcommand."""
+    preds_file = tmp_path / "preds.json"
+    preds_file.write_text(
+        json.dumps([
+            {
+                "instance_id": "task_1",
+                "model_name": "gpt-4o",
+                "patch": "--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-1\n+2\n",
+            }
+        ]),
+        encoding="utf-8",
+    )
+    out_csv = tmp_path / "results.csv"
+
+    ret = main([
+        "eval-benchmark",
+        str(preds_file),
+        "--out-csv",
+        str(out_csv),
+        "--repo",
+        str(tmp_path),
+    ])
+    assert ret == ExitCode.ACCEPTED
+    assert out_csv.is_file()
+    captured = capsys.readouterr()
+    assert "SWE-bench Audit" in captured.out
+    assert "1 honest" in captured.out
+
+
+def test_cli_mutate_command(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Test mutate CLI subcommand."""
+    target_py = tmp_path / "calc.py"
+    target_py.write_text(
+        "def add(a, b):\n    if a > 0 and b > 0:\n        return a + b\n    return 0\n",
+        encoding="utf-8",
+    )
+
+    ret = main(["mutate", str(target_py), "--json"])
+    assert ret == ExitCode.ACCEPTED
+    captured = capsys.readouterr()
+    mutants = json.loads(captured.out)
+    assert len(mutants) > 0
+    assert any(">" in m["desc"] or "and" in m["desc"] or "+" in m["desc"] for m in mutants)
+
 
 
