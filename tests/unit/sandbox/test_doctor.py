@@ -7,6 +7,8 @@ import subprocess
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from patchproof.sandbox.doctor import DoctorCheckResult, SystemDoctor
 
 
@@ -108,12 +110,22 @@ class TestSystemDoctor:
         assert active is True
         assert "25.0.3" in res.details
 
+    @pytest.mark.parametrize(
+        ("os_name", "expected_phrase"),
+        [
+            ("linux", "systemctl start docker"),
+            ("darwin", "open -a Docker"),
+            ("windows", "Start Docker Desktop"),
+        ],
+    )
     @patch("shutil.which", return_value="/usr/bin/docker")
     @patch("subprocess.run")
     def test_check_docker_daemon_offline(
         self,
         mock_run: MagicMock,
         mock_which: MagicMock,
+        os_name: str,
+        expected_phrase: str,
     ) -> None:
         mock_run.return_value = subprocess.CompletedProcess(
             args=["docker", "info"],
@@ -122,12 +134,13 @@ class TestSystemDoctor:
             stderr="Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n",
         )
 
-        doctor = SystemDoctor()
-        res, active = doctor.check_docker_daemon()
-        assert res.passed is False
-        assert active is False
-        assert res.remediation is not None
-        assert "Start Docker Desktop" in res.remediation
+        with patch("platform.system", return_value=os_name):
+            doctor = SystemDoctor()
+            res, active = doctor.check_docker_daemon()
+            assert res.passed is False
+            assert active is False
+            assert res.remediation is not None
+            assert expected_phrase in res.remediation
 
     @patch("shutil.which", return_value="/usr/bin/docker")
     @patch("subprocess.run")

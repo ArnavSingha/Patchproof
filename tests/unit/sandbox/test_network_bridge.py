@@ -139,6 +139,7 @@ def test_ephemeral_network_context_manager() -> None:
 
 def test_docker_command_builder_internal_bridge(tmp_path: pathlib.Path) -> None:
     """DockerCommandBuilder accepts verified patchproof internal network."""
+    (tmp_path / ".git").mkdir()
     net_cfg = SandboxNetworkConfig(
         mode=NetworkMode.INTERNAL_BRIDGE,
         network_name="patchproof-net-test123",

@@ -91,7 +91,31 @@ class TestDockerCommandBuilder:
     def safe_repo_path(self, tmp_path: pathlib.Path) -> str:
         repo_dir = tmp_path / "test_repo"
         repo_dir.mkdir()
+        (repo_dir / ".git").mkdir()
         return str(repo_dir)
+
+    def test_build_command_without_git_directory_fails_closed(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        repo_dir = tmp_path / "no_git_repo"
+        repo_dir.mkdir()
+        config = ContainerConfig(host_repo_path=str(repo_dir))
+        builder = DockerCommandBuilder(config)
+        with pytest.raises(SandboxSecurityError, match="Direct read-only container mount requires"):
+            builder.build()
+
+    def test_build_command_with_git_worktree_file_fails_closed(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        repo_dir = tmp_path / "worktree_repo"
+        repo_dir.mkdir()
+        (repo_dir / ".git").write_text(
+            "gitdir: /path/to/main/.git/worktrees/wt\n", encoding="utf-8"
+        )
+        config = ContainerConfig(host_repo_path=str(repo_dir))
+        builder = DockerCommandBuilder(config)
+        with pytest.raises(SandboxSecurityError, match="Git worktree pointer file"):
+            builder.build()
 
     def test_build_full_command_argument_list(self, safe_repo_path: str) -> None:
         config = ContainerConfig(

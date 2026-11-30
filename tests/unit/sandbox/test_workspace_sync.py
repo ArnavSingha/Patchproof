@@ -66,6 +66,7 @@ class TestWorkspaceSynchronization:
         """Verify any host path without patchproof-staging- prefix is mounted readonly."""
         normal_repo = tmp_path / "regular_repo"
         normal_repo.mkdir()
+        (normal_repo / ".git").mkdir()
 
         config = ContainerConfig(
             host_repo_path=str(normal_repo),
