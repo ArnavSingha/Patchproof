@@ -16,6 +16,8 @@ from patchproof.models.sandbox import (
     ComparativeExecutionResult,
     ExecutionResult,
     PatchVerdict,
+    TestCaseResult,
+    TestOutcome,
     TestRunReport,
 )
 
@@ -25,14 +27,16 @@ def make_mock_result(
     summary: str = "Verification passed",
 ) -> ComparativeExecutionResult:
     """Helper to create dummy execution result."""
+    pass_case = TestCaseResult(name="test_clean", outcome=TestOutcome.PASS, duration_seconds=0.1)
+    test_cases = (pass_case,) if verdict == PatchVerdict.ACCEPTED else ()
     exec_res = ExecutionResult(
-        exit_code=0,
+        exit_code=0 if verdict == PatchVerdict.ACCEPTED else 1,
         duration_seconds=1.0,
         test_report=TestRunReport(
-            test_cases=(),
+            test_cases=test_cases,
             exit_code=0,
             duration_seconds=1.0,
-            total_collected=1,
+            total_collected=len(test_cases) or 1,
         ),
     )
     return ComparativeExecutionResult(

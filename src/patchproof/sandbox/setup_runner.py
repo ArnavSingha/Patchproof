@@ -26,7 +26,14 @@ def resolve_default_dockerfile() -> pathlib.Path:
     if cwd_candidate.exists() and cwd_candidate.is_file():
         return cwd_candidate.resolve()
 
-    # Check 2: Relative to patchproof package root (e.g. installed package)
+    # Check 2: Bundled inside patchproof package (e.g. installed package in site-packages)
+    bundled_candidate = (
+        pathlib.Path(__file__).resolve().parent.parent / "docker" / "runner.Dockerfile"
+    )
+    if bundled_candidate.exists() and bundled_candidate.is_file():
+        return bundled_candidate.resolve()
+
+    # Check 3: Relative to patchproof package root (e.g. source checkout)
     package_dir = pathlib.Path(__file__).resolve().parent.parent.parent.parent
     pkg_candidate = package_dir / DEFAULT_DOCKERFILE_PATH
     if pkg_candidate.exists() and pkg_candidate.is_file():

@@ -36,6 +36,15 @@ inputs:
     description: "Path to output cryptographic Proof-of-Patch certificate"
     required: false
     default: "patchproof.cert.json"
+  in_toto:
+    description: "Optional path to output signed in-toto v1.0 DSSE attestation envelope"
+    required: false
+  private_key:
+    description: "Optional Ed25519 private key file or PEM string to cryptographically sign the certificate"
+    required: false
+  signer_identity:
+    description: "Signer identity URI or handle (e.g. github.com/owner/repo/ci)"
+    required: false
   comment_pr:
     description: "Automatically post/update rich Markdown proof card as a PR comment"
     required: false
@@ -52,6 +61,9 @@ outputs:
   cert_path:
     description: "Path to generated cryptographic ProofCertificate"
     value: ${{ steps.run-patchproof.outputs.cert_path }}
+  in_toto_path:
+    description: "Path to generated in-toto DSSE attestation envelope"
+    value: ${{ steps.run-patchproof.outputs.in_toto_path }}
   summary_path:
     description: "Path to generated Markdown summary card"
     value: ${{ steps.run-patchproof.outputs.summary_path }}
@@ -67,13 +79,27 @@ runs:
     - name: Install PatchProof
       shell: bash
       run: |
+        PKG_DIR="${{ github.action_path }}"
+        while [ "$PKG_DIR" != "/" ] && [ "$PKG_DIR" != "." ] && [ ! -f "$PKG_DIR/pyproject.toml" ]; do
+          PKG_DIR="$(dirname "$PKG_DIR")"
+        done
         python -m pip install --upgrade pip
-        pip install .
+        if [ -f "$PKG_DIR/pyproject.toml" ]; then
+          pip install "$PKG_DIR"
+        else
+          pip install patchproof
+        fi
 
     - name: Run PatchProof Doctor
       shell: bash
+      env:
+        INPUT_IMAGE: ${{ inputs.image }}
       run: |
-        patchproof doctor --fix
+        DOCTOR_ARGS=("doctor" "--fix")
+        if [ -n "$INPUT_IMAGE" ]; then
+          DOCTOR_ARGS+=("--image" "$INPUT_IMAGE")
+        fi
+        patchproof "${DOCTOR_ARGS[@]}"
 
     - name: Execute PatchProof Verification
       id: run-patchproof
@@ -87,6 +113,9 @@ runs:
         INPUT_IMAGE: ${{ inputs.image }}
         INPUT_HTML_REPORT: ${{ inputs.html_report }}
         INPUT_CERT: ${{ inputs.cert }}
+        INPUT_IN_TOTO: ${{ inputs.in_toto }}
+        INPUT_PRIVATE_KEY: ${{ inputs.private_key }}
+        INPUT_SIGNER_IDENTITY: ${{ inputs.signer_identity }}
       run: |
         ARGS=("verify")
         if [ "$INPUT_TARGET" = "head" ]; then
@@ -123,6 +152,18 @@ runs:
           ARGS+=("--cert" "$INPUT_CERT")
         fi
 
+        if [ -n "$INPUT_IN_TOTO" ]; then
+          ARGS+=("--in-toto" "$INPUT_IN_TOTO")
+        fi
+
+        if [ -n "$INPUT_PRIVATE_KEY" ]; then
+          ARGS+=("--private-key" "$INPUT_PRIVATE_KEY")
+        fi
+
+        if [ -n "$INPUT_SIGNER_IDENTITY" ]; then
+          ARGS+=("--signer-identity" "$INPUT_SIGNER_IDENTITY")
+        fi
+
         SUMMARY_FILE="patchproof-summary.md"
         ARGS+=("--markdown" "$SUMMARY_FILE")
 
@@ -141,6 +182,7 @@ runs:
 
         echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
         echo "cert_path=$INPUT_CERT" >> "$GITHUB_OUTPUT"
+        echo "in_toto_path=$INPUT_IN_TOTO" >> "$GITHUB_OUTPUT"
         echo "summary_path=$SUMMARY_FILE" >> "$GITHUB_OUTPUT"
 
         if [ -n "$GITHUB_STEP_SUMMARY" ] && [ -f "$SUMMARY_FILE" ]; then

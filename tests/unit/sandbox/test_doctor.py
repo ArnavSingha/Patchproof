@@ -211,7 +211,9 @@ class TestSystemDoctor:
         )
 
         doctor = SystemDoctor()
-        res, exists = doctor.check_runner_image_exists("patchproof-runner:test", daemon_active=True)
+        res, exists = doctor.check_runner_image_exists(
+            "patchproof-runner-python:3.11", daemon_active=True
+        )
         assert res.passed is False
         assert exists is False
         assert "not found" in res.details
@@ -240,7 +242,9 @@ class TestSystemDoctor:
         mock_run.side_effect = [inspect_proc, run_proc]
 
         doctor = SystemDoctor()
-        res = doctor.check_runner_image_compatibility("patchproof-runner:test", image_exists=True)
+        res = doctor.check_runner_image_compatibility(
+            "patchproof-runner-python:3.11", image_exists=True
+        )
         assert res.name == "Runner Image Compatibility"
         assert res.passed is True
         assert "Compatible" in res.details
@@ -253,6 +257,40 @@ class TestSystemDoctor:
         assert "--user" in probe_call_args
         assert probe_call_args[probe_call_args.index("--user") + 1] == "10001:10001"
         assert "--read-only" in probe_call_args
+
+    @patch("shutil.which", return_value="/usr/bin/docker")
+    @patch("subprocess.run")
+    def test_check_runner_image_compatibility_custom_runner_with_prefix(
+        self,
+        mock_run: MagicMock,
+        mock_which: MagicMock,
+    ) -> None:
+        inspect_proc = subprocess.CompletedProcess(
+            args=["docker", "image", "inspect"],
+            returncode=0,
+            stdout="amd64|true\n",
+            stderr="",
+        )
+        pytest_proc = subprocess.CompletedProcess(
+            args=["docker", "run", "pytest"],
+            returncode=127,
+            stdout="",
+            stderr="command not found: pytest",
+        )
+        true_proc = subprocess.CompletedProcess(
+            args=["docker", "run", "true"],
+            returncode=0,
+            stdout="",
+            stderr="",
+        )
+        mock_run.side_effect = [inspect_proc, pytest_proc, true_proc]
+
+        doctor = SystemDoctor()
+        res = doctor.check_runner_image_compatibility(
+            "patchproof-runner-node:20", image_exists=True
+        )
+        assert res.passed is True
+        assert "Compatible custom runner" in res.details
 
     def test_format_report_human_and_json(self) -> None:
         doctor = SystemDoctor()
@@ -298,4 +336,58 @@ class TestSystemDoctor:
         actions = doctor.auto_remediate("patchproof-runner-python:3.11")
         mock_build.assert_called_once_with(image_tag="patchproof-runner-python:3.11")
         assert len(actions) == 1
-        assert "Successfully built" in actions[0]
+        assert "Successfully built default runner" in actions[0]
+
+    @patch("patchproof.sandbox.setup_runner.build_runner_image")
+    @patch("subprocess.run")
+    @patch.object(SystemDoctor, "check_runner_image_exists", return_value=(MagicMock(), False))
+    @patch.object(SystemDoctor, "check_docker_daemon", return_value=(MagicMock(), True))
+    def test_auto_remediate_custom_image_pulls_instead_of_building(
+        self,
+        mock_daemon: MagicMock,
+        mock_exists: MagicMock,
+        mock_subproc: MagicMock,
+        mock_build: MagicMock,
+    ) -> None:
+        mock_subproc.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        doctor = SystemDoctor()
+        actions = doctor.auto_remediate("custom-node:20")
+        mock_build.assert_not_called()
+        mock_subproc.assert_called_once()
+        cmd_args = mock_subproc.call_args[0][0]
+        assert cmd_args[1:] == ["pull", "custom-node:20"]
+        assert len(actions) == 1
+        assert "Successfully pulled custom runner image" in actions[0]
+
+    @patch("patchproof.sandbox.setup_runner.build_runner_image")
+    @patch("subprocess.run")
+    @patch.object(SystemDoctor, "check_runner_image_exists", return_value=(MagicMock(), False))
+    @patch.object(SystemDoctor, "check_docker_daemon", return_value=(MagicMock(), True))
+    def test_auto_remediate_custom_image_pull_failure_reports_manual_requirement(
+        self,
+        mock_daemon: MagicMock,
+        mock_exists: MagicMock,
+        mock_subproc: MagicMock,
+        mock_build: MagicMock,
+    ) -> None:
+        mock_subproc.return_value = MagicMock(
+            returncode=1, stdout="", stderr="repository not found"
+        )
+        doctor = SystemDoctor()
+        actions = doctor.auto_remediate("custom-node:20")
+        mock_build.assert_not_called()
+        assert len(actions) == 1
+        assert "cannot be auto-built from bundled Python Dockerfile" in actions[0]
+
+    @patch("subprocess.run")
+    def test_check_runner_image_exists_custom_image_remediation(
+        self,
+        mock_subproc: MagicMock,
+    ) -> None:
+        mock_subproc.return_value = MagicMock(returncode=1, stdout="", stderr="No such image")
+        doctor = SystemDoctor()
+        res, exists = doctor.check_runner_image_exists("custom-rust:1.77", daemon_active=True)
+        assert exists is False
+        assert res.passed is False
+        assert "docker pull custom-rust:1.77" in (res.remediation or "")
+        assert "setup-runner" not in (res.remediation or "")

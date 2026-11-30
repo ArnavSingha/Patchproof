@@ -237,6 +237,17 @@ class TestCliExecutionFlow:
         ret = main(["verify", str(patch_file), "--repo", str(tmp_path)])
         assert ret == ExitCode.INFRASTRUCTURE_FAILURE
 
+    def test_verify_non_python_without_image_returns_cli_error(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (tmp_path / "package.json").write_text('{"name": "test"}')
+        patch_file = tmp_path / "test.patch"
+        patch_file.write_text("--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-1\n+2\n", encoding="utf-8")
+        ret = main(["verify", str(patch_file), "--repo", str(tmp_path)])
+        assert ret == ExitCode.CLI_ERROR
+        captured = capsys.readouterr()
+        assert "requires --image" in captured.err
+
     @patch.object(ComparativeRunner, "run")
     def test_read_patch_from_stdin(
         self, mock_runner_run: MagicMock, tmp_path: pathlib.Path
@@ -611,12 +622,14 @@ class TestCliReporting:
         mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
         mock_runner_cls.return_value = mock_runner
 
-        ret = main(["verify", str(patch_file), "--repo", str(tmp_path)])
+        ret = main(
+            ["verify", str(patch_file), "--repo", str(tmp_path), "--image", "custom-node:20"]
+        )
         assert ret == ExitCode.ACCEPTED
 
         mock_runner.run.assert_called_once()
         config_passed = mock_runner.run.call_args[0][0]
-        assert config_passed.image == "patchproof-runner-node:20"
+        assert config_passed.image == "custom-node:20"
         assert config_passed.entrypoint_command == ("npm", "test")
 
     @patch("patchproof.cli.ComparativeRunner")
@@ -754,6 +767,40 @@ class TestCliReporting:
 
         ret = main(["heal", str(patch_file), "--repo", str(tmp_path)])
         assert ret == ExitCode.ACCEPTED
+
+    def test_heal_non_python_without_image_returns_cli_error(
+        self, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        (tmp_path / "package.json").write_text('{"name": "test"}')
+        patch_file = tmp_path / "test.patch"
+        patch_file.write_text("--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-1\n+2\n", encoding="utf-8")
+        ret = main(["heal", str(patch_file), "--repo", str(tmp_path)])
+        assert ret == ExitCode.CLI_ERROR
+        captured = capsys.readouterr()
+        assert "requires --image" in captured.err
+
+    @patch("patchproof.cli.AutonomousHealer")
+    def test_heal_non_python_with_custom_image_succeeds(
+        self,
+        mock_healer_cls: MagicMock,
+        tmp_path: pathlib.Path,
+    ) -> None:
+        (tmp_path / "package.json").write_text('{"name": "test"}')
+        patch_file = tmp_path / "test.patch"
+        patch_file.write_text("--- a/x.js\n+++ b/x.js\n@@ -1 +1 @@\n-1\n+2\n", encoding="utf-8")
+
+        mock_healer = MagicMock()
+        mock_healer.heal.return_value = MagicMock(success=True, summary="Healed node successfully")
+        mock_healer_cls.return_value = mock_healer
+
+        ret = main(
+            ["heal", str(patch_file), "--repo", str(tmp_path), "--image", "custom-node:20"]
+        )
+        assert ret == ExitCode.ACCEPTED
+        mock_healer.heal.assert_called_once()
+        passed_cfg = mock_healer.heal.call_args[0][0]
+        assert passed_cfg.image == "custom-node:20"
+        assert passed_cfg.entrypoint_command == ("npm", "test")
 
     @patch("patchproof.cli.ComparativeRunner")
     def test_main_verify_with_markdown_summary(

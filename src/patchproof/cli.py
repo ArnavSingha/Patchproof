@@ -440,6 +440,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=".",
         help="Path to target repository on host (default: current directory)",
     )
+    heal_parser.add_argument(
+        "--image",
+        default=None,
+        help="Custom Docker runner image (required for non-Python projects in v0.3.0)",
+    )
 
     factory_parser = subparsers.add_parser(
         "factory",
@@ -874,9 +879,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             return ExitCode.CLI_ERROR
 
         project_profile = detect_project_stack(target_repo)
+        resolved_image: str
+        if args.image is not None:
+            resolved_image = args.image
+        elif project_profile.default_image is not None:
+            resolved_image = project_profile.default_image
+        else:
+            sys.stderr.write(
+                f"patchproof: error: healing for {project_profile.kind.value} projects "
+                "requires --image <runner-image> "
+                "(no default container image is bundled in v0.3.0)\n"
+            )
+            return ExitCode.CLI_ERROR
+
         cfg = ContainerConfig(
             host_repo_path=str(target_repo),
-            image=project_profile.default_image,
+            image=resolved_image,
             entrypoint_command=project_profile.default_test_command,
         )
         healer = AutonomousHealer()
@@ -1064,7 +1082,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # 3.5. Project auto-detection & command construction
     project_profile = detect_project_stack(repo_path)
-    resolved_image = args.image if args.image is not None else project_profile.default_image
+    if args.image is not None:
+        resolved_image = args.image
+    elif project_profile.default_image is not None:
+        resolved_image = project_profile.default_image
+    else:
+        sys.stderr.write(
+            f"patchproof: error: verification for {project_profile.kind.value} projects "
+            f"requires --image <runner-image> (no default container image is bundled in v0.3.0)\n"
+        )
+        return ExitCode.CLI_ERROR
 
     entrypoint_cmd: tuple[str, ...]
     if args.test_command is not None:
