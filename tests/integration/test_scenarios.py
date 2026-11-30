@@ -7,6 +7,7 @@ import pathlib
 from unittest.mock import patch
 
 from patchproof.cli import ExitCode, main
+from patchproof.exceptions import DockerUnavailableError
 from patchproof.models.sandbox import (
     ExecutionResult,
     PatchVerdict,
@@ -16,6 +17,7 @@ from patchproof.models.sandbox import (
     TestRunReport,
 )
 from patchproof.sandbox.classifier import RegressionClassifier
+from patchproof.sandbox.docker_cli import DockerPreflight
 from patchproof.sandbox.runner import ContainerRunner
 
 
@@ -200,8 +202,13 @@ class TestM3Scenarios:
         patch_file = tmp_path / "test.patch"
         patch_file.write_text("--- a/calc.py\n+++ b/calc.py\n@@ -0,0 +1,1 @@\n+x\n")
 
-        with patch("sys.stdout", new_callable=io.StringIO):
-            code = main(["verify", str(patch_file), "--repo", str(repo), "--json"])
+        with patch.object(
+            DockerPreflight,
+            "check",
+            side_effect=DockerUnavailableError("Docker daemon is offline"),
+        ):
+            with patch("sys.stdout", new_callable=io.StringIO):
+                code = main(["verify", str(patch_file), "--repo", str(repo), "--json"])
 
         assert code == ExitCode.INFRASTRUCTURE_FAILURE
 

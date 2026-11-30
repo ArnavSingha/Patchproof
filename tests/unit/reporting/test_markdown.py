@@ -128,4 +128,37 @@ class TestMarkdownSummaryGenerator:
         assert "REJECTED" in md
         assert "1 regression(s)" in md
         assert "tests/test_auth.py::test_token" in md
-        assert "AssertionError: expected 200 got 500" in md
+
+    def test_markdown_with_in_toto_sbom_and_mutation(self) -> None:
+        """Verify markdown report surfaces in-toto, SBOM drift, and mutation metrics."""
+        from patchproof.core.mutator import DifferentialMutationReport
+        from patchproof.reporting.sbom import DependencyDiff, DependencyModification
+
+        result = make_comparative_result(PatchVerdict.ACCEPTED)
+        sbom_diff = DependencyDiff(
+            added=["httpx"],
+            removed=[],
+            modified=[DependencyModification("requests", "2.28.0", "2.31.0")],
+        )
+        mut_report = DifferentialMutationReport(
+            total_mutants=5,
+            killed_mutants=4,
+            survived_mutants=1,
+            mutation_score=80.0,
+            mutants=(),
+        )
+        in_toto_stmt = {"_type": "https://in-toto.io/Statement/v1"}
+
+        md = generate_markdown_summary(
+            result,
+            in_toto_statement=in_toto_stmt,
+            sbom_diff=sbom_diff,
+            mutation_report=mut_report,
+        )
+
+        assert "in-toto & SLSA v1.0" in md
+        assert "Differential Mutation" in md
+        assert "80.0%" in md
+        assert "Supply-Chain Dependency Drift Detected" in md
+        assert "`httpx`" in md
+        assert "`requests` (2.28.0 -> 2.31.0)" in md

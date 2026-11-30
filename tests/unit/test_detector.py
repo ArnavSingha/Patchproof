@@ -30,7 +30,7 @@ class TestProjectStackDetector:
         profile = detect_project_stack(tmp_path)
 
         assert profile.kind == ProjectKind.NODE
-        assert profile.default_image == "patchproof-runner-node:20"
+        assert profile.default_image is None
         assert profile.default_test_command == ("npm", "test")
 
     def test_detects_go_project_go_mod(self, tmp_path: pathlib.Path) -> None:
@@ -38,7 +38,7 @@ class TestProjectStackDetector:
         profile = detect_project_stack(tmp_path)
 
         assert profile.kind == ProjectKind.GO
-        assert profile.default_image == "patchproof-runner-go:1.22"
+        assert profile.default_image is None
         assert profile.default_test_command == ("go", "test", "./...")
 
     def test_detects_rust_project_cargo_toml(self, tmp_path: pathlib.Path) -> None:
@@ -46,7 +46,7 @@ class TestProjectStackDetector:
         profile = detect_project_stack(tmp_path)
 
         assert profile.kind == ProjectKind.RUST
-        assert profile.default_image == "patchproof-runner-rust:1.78"
+        assert profile.default_image is None
         assert profile.default_test_command == ("cargo", "test")
 
     def test_fallback_to_python_default(self, tmp_path: pathlib.Path) -> None:

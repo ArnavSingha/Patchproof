@@ -33,6 +33,7 @@ from patchproof.sandbox.runner import (
 def temp_repo_dir(tmp_path: pathlib.Path) -> str:
     repo = tmp_path / "repo"
     repo.mkdir()
+    (repo / ".git").mkdir()
     (repo / "test_file.py").write_text("def test_dummy(): assert True\n", encoding="utf-8")
     return str(repo)
 
@@ -693,3 +694,26 @@ class TestDockerIntegration:
         assert result.exit_code == 0
         assert result.is_success is True
         assert "LIVE_DOCKER_SUCCESS" in result.stdout
+
+    @pytest.mark.skipif(
+        not is_docker_available(),
+        reason="Docker daemon not available or not Linux mode",
+    )
+    def test_live_docker_container_execution_with_git_dir(self, tmp_path: pathlib.Path) -> None:
+        repo = tmp_path / "git_repo"
+        repo.mkdir()
+        (repo / ".git").mkdir()
+        (repo / "test_file.py").write_text("def test_dummy(): assert True\n", encoding="utf-8")
+        config = ContainerConfig(
+            image="alpine:latest",
+            host_repo_path=str(repo),
+            entrypoint_command=("echo", "LIVE_DOCKER_GIT_SUCCESS"),
+            resources=ResourceLimits(timeout_seconds=10.0),
+        )
+
+        runner = ContainerRunner()
+        result = runner.run(config)
+
+        assert result.exit_code == 0
+        assert result.is_success is True
+        assert "LIVE_DOCKER_GIT_SUCCESS" in result.stdout

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "patchproof"
-version = "0.1.0"
+version = "0.3.0"
 description = "Deterministic code-patch verification and reliability engine for AI-assisted engineering"
 readme = "README.md"
 authors = [{ name = "PatchProof Team" }]
@@ -59,6 +59,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "*" = ["*.Dockerfile", "docker/*"]
+patchproof = ["docker/*", "*.Dockerfile"]
 
 [tool.ruff]
 line-length = 100

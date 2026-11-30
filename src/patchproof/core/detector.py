@@ -25,7 +25,7 @@ class ProjectProfile:
     """Detected project configuration profile."""
 
     kind: ProjectKind
-    default_image: str
+    default_image: str | None
     default_test_command: tuple[str, ...]
 
 
@@ -37,17 +37,17 @@ DEFAULT_PROFILES: dict[ProjectKind, ProjectProfile] = {
     ),
     ProjectKind.NODE: ProjectProfile(
         kind=ProjectKind.NODE,
-        default_image="patchproof-runner-node:20",
+        default_image=None,
         default_test_command=("npm", "test"),
     ),
     ProjectKind.GO: ProjectProfile(
         kind=ProjectKind.GO,
-        default_image="patchproof-runner-go:1.22",
+        default_image=None,
         default_test_command=("go", "test", "./..."),
     ),
     ProjectKind.RUST: ProjectProfile(
         kind=ProjectKind.RUST,
-        default_image="patchproof-runner-rust:1.78",
+        default_image=None,
         default_test_command=("cargo", "test"),
     ),
 }

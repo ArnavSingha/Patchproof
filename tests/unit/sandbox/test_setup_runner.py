@@ -7,6 +7,8 @@ import pathlib
 import subprocess
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from patchproof.exceptions import DockerUnavailableError
 from patchproof.sandbox.docker_cli import DockerPreflightResult
 from patchproof.sandbox.setup_runner import (
@@ -24,6 +26,15 @@ class TestSetupRunner:
         path = resolve_default_dockerfile()
         assert path.exists()
         assert path.name == "runner.Dockerfile"
+
+    def test_resolve_default_dockerfile_from_package_when_cwd_empty(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        path = resolve_default_dockerfile()
+        assert path.exists()
+        assert path.name == "runner.Dockerfile"
+        assert "patchproof" in str(path)
 
     @patch("patchproof.sandbox.setup_runner.DockerPreflight.check")
     @patch("subprocess.run")

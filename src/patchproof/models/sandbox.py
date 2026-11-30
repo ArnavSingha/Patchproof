@@ -406,4 +406,12 @@ class ComparativeExecutionResult(BaseModel):
             )
         if self.collection_failure_occurred and self.verdict != PatchVerdict.REJECTED:
             raise SandboxSecurityError("Verdict must be REJECTED when collection failure occurs")
+        if (
+            self.verdict == PatchVerdict.ACCEPTED
+            and self.patched_result.test_report is not None
+            and self.patched_result.test_report.passed_count == 0
+        ):
+            raise SandboxSecurityError(
+                "Verdict cannot be ACCEPTED when zero tests passed in patched execution"
+            )
         return self

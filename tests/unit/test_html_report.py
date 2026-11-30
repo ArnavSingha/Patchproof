@@ -10,6 +10,7 @@ from patchproof.models.sandbox import (
     ExecutionResult,
     PatchVerdict,
     RegressionClassification,
+    TestCaseResult,
     TestOutcome,
     TestRunReport,
 )
@@ -24,14 +25,16 @@ def make_test_result(
     comparisons: tuple[ComparativeTestCase, ...] = (),
 ) -> ComparativeExecutionResult:
     """Helper to synthesize ComparativeExecutionResult for HTML testing."""
+    pass_case = TestCaseResult(name="test_clean", outcome=TestOutcome.PASS, duration_seconds=0.1)
+    test_cases = (pass_case,) if verdict == PatchVerdict.ACCEPTED else ()
     dummy_exec = ExecutionResult(
         exit_code=0 if verdict == PatchVerdict.ACCEPTED else 1,
         duration_seconds=1.23,
         test_report=TestRunReport(
-            test_cases=(),
+            test_cases=test_cases,
             exit_code=0,
             duration_seconds=1.23,
-            total_collected=len(comparisons),
+            total_collected=max(len(comparisons), len(test_cases)),
         ),
     )
     return ComparativeExecutionResult(

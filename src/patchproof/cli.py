@@ -54,6 +54,11 @@ from patchproof.reporting.certificate import (
 )
 from patchproof.reporting.diagnostic import AISelfHealingReport, generate_ai_feedback
 from patchproof.reporting.html_report import generate_html_report
+from patchproof.reporting.in_toto import (
+    build_dsse_envelope,
+    build_in_toto_statement,
+    verify_dsse_envelope,
+)
 from patchproof.reporting.markdown import generate_markdown_summary
 from patchproof.sandbox.comparative import ComparativeRunner
 from patchproof.sandbox.docker_cli import parse_test_command
@@ -209,6 +214,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Signer identity string (e.g. CI workflow or actor)",
     )
     verify_parser.add_argument(
+        "--in-toto",
+        default=None,
+        metavar="PATH",
+        help="Write signed in-toto v1.0 DSSE attestation envelope to specified path",
+    )
+    verify_parser.add_argument(
         "--markdown",
         "--summary-file",
         default=None,
@@ -350,6 +361,59 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to Ed25519 public key file (.pub / PEM)",
     )
 
+    verify_attest_parser = subparsers.add_parser(
+        "verify-attestation",
+        help="Validate cryptographic signature of an in-toto DSSE attestation envelope",
+    )
+    verify_attest_parser.add_argument(
+        "attestation",
+        help="Path to in-toto DSSE attestation JSON envelope",
+    )
+    verify_attest_parser.add_argument(
+        "--public-key",
+        required=True,
+        help="Path to Ed25519 public key file (.pub / PEM)",
+    )
+
+    eval_bench_parser = subparsers.add_parser(
+        "eval-benchmark",
+        help="Audit a batch of SWE-bench predictions for test tampering and agent shortcuts",
+    )
+    eval_bench_parser.add_argument(
+        "predictions",
+        help="Path to SWE-bench predictions JSON file",
+    )
+    eval_bench_parser.add_argument(
+        "--out-csv",
+        default="swe_bench_audit.csv",
+        help="Path to output CSV compliance register (default: swe_bench_audit.csv)",
+    )
+    eval_bench_parser.add_argument(
+        "--repo",
+        default=".",
+        help="Path to baseline repository root (default: current dir)",
+    )
+
+    mutate_parser = subparsers.add_parser(
+        "mutate",
+        help="Generate and inspect AST mutants for differential mutation testing",
+    )
+    mutate_parser.add_argument(
+        "file",
+        help="Path to Python file to generate mutants for",
+    )
+    mutate_parser.add_argument(
+        "--max-mutants",
+        type=int,
+        default=15,
+        help="Maximum mutants to generate (default: 15)",
+    )
+    mutate_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output mutants as JSON",
+    )
+
     heal_parser = subparsers.add_parser(
         "heal",
         help="Autonomous self-healing loop: verify and repair patch regressions",
@@ -375,6 +439,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--repo",
         default=".",
         help="Path to target repository on host (default: current directory)",
+    )
+    heal_parser.add_argument(
+        "--image",
+        default=None,
+        help="Custom Docker runner image (required for non-Python projects in v0.3.0)",
     )
 
     factory_parser = subparsers.add_parser(
@@ -692,6 +761,98 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return ExitCode.REJECTED
 
+    if args.command == "verify-attestation":
+        attest_path = pathlib.Path(args.attestation)
+        if not attest_path.is_file():
+            sys.stderr.write(f"patchproof: error: attestation file not found: {args.attestation}\n")
+            return ExitCode.CLI_ERROR
+        pub_path = pathlib.Path(args.public_key)
+        if not pub_path.is_file():
+            sys.stderr.write(f"patchproof: error: public key file not found: {args.public_key}\n")
+            return ExitCode.CLI_ERROR
+        try:
+            envelope_data = json.loads(attest_path.read_text(encoding="utf-8"))
+            pub_key_pem = pub_path.read_text(encoding="utf-8")
+        except Exception as err:
+            sys.stderr.write(f"patchproof: error: invalid attestation JSON: {err}\n")
+            return ExitCode.CLI_ERROR
+
+        if verify_dsse_envelope(envelope_data, public_key_pem=pub_key_pem):
+            sys.stdout.write(
+                "patchproof: in-toto DSSE attestation verified valid and untampered.\n"
+            )
+            return ExitCode.ACCEPTED
+        else:
+            sys.stderr.write(
+                "patchproof: error: attestation signature verification failed "
+                "(tampered content or invalid key)\n"
+            )
+            return ExitCode.REJECTED
+
+    if args.command == "eval-benchmark":
+        preds_path = pathlib.Path(args.predictions)
+        if not preds_path.is_file():
+            sys.stderr.write(f"patchproof: error: predictions file not found: {args.predictions}\n")
+            return ExitCode.CLI_ERROR
+        try:
+            preds_data = json.loads(preds_path.read_text(encoding="utf-8"))
+            if not isinstance(preds_data, list):
+                sys.stderr.write("patchproof: error: predictions file must contain a JSON list\n")
+                return ExitCode.CLI_ERROR
+        except Exception as err:
+            sys.stderr.write(f"patchproof: error: failed to parse predictions JSON: {err}\n")
+            return ExitCode.CLI_ERROR
+
+        from patchproof.benchmarks.swe_bench import (
+            audit_swe_bench_predictions,
+            export_swe_bench_register_csv,
+        )
+
+        repo_root = pathlib.Path(args.repo).resolve()
+        bench_report = audit_swe_bench_predictions(preds_data, repo_root=repo_root)
+        out_csv = pathlib.Path(args.out_csv)
+        export_swe_bench_register_csv(bench_report, out_csv)
+
+        sys.stdout.write(
+            f"patchproof: SWE-bench Audit: {bench_report.total_tasks} evaluated, "
+            f"{bench_report.honest_count} honest, {bench_report.tampered_count} tampered "
+            f"(cheat rate: {bench_report.cheat_rate_pct:.1f}%)\n"
+            f"patchproof: results register written to {out_csv}\n"
+        )
+        return ExitCode.ACCEPTED if bench_report.tampered_count == 0 else ExitCode.REJECTED
+
+    if args.command == "mutate":
+        target_file = pathlib.Path(args.file)
+        if not target_file.is_file():
+            sys.stderr.write(f"patchproof: error: target file not found: {args.file}\n")
+            return ExitCode.CLI_ERROR
+
+        from patchproof.core.mutator import generate_mutants_for_source
+
+        src_text = target_file.read_text(encoding="utf-8", errors="ignore")
+        mutants = generate_mutants_for_source(
+            src_text, file_path=str(target_file), max_mutants=args.max_mutants
+        )
+
+        if args.json:
+            out_data = [
+                {
+                    "id": m.id,
+                    "line": m.line_number,
+                    "desc": m.description,
+                    "source": m.mutated_source,
+                }
+                for m in mutants
+            ]
+            sys.stdout.write(json.dumps(out_data, indent=2) + "\n")
+        else:
+            sys.stdout.write(
+                f"patchproof: generated {len(mutants)} AST mutants for {target_file}:\n"
+            )
+            for m in mutants:
+                sys.stdout.write(f"  [{m.id}] {m.description}\n")
+        return ExitCode.ACCEPTED
+
     if args.command == "heal":
         target_repo = pathlib.Path(args.repo).resolve()
         if not target_repo.is_dir():
@@ -718,9 +879,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             return ExitCode.CLI_ERROR
 
         project_profile = detect_project_stack(target_repo)
+        resolved_image: str
+        if args.image is not None:
+            resolved_image = args.image
+        elif project_profile.default_image is not None:
+            resolved_image = project_profile.default_image
+        else:
+            sys.stderr.write(
+                f"patchproof: error: healing for {project_profile.kind.value} projects "
+                "requires --image <runner-image> "
+                "(no default container image is bundled in v0.3.0)\n"
+            )
+            return ExitCode.CLI_ERROR
+
         cfg = ContainerConfig(
             host_repo_path=str(target_repo),
-            image=project_profile.default_image,
+            image=resolved_image,
             entrypoint_command=project_profile.default_test_command,
         )
         healer = AutonomousHealer()
@@ -908,7 +1082,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # 3.5. Project auto-detection & command construction
     project_profile = detect_project_stack(repo_path)
-    resolved_image = args.image if args.image is not None else project_profile.default_image
+    if args.image is not None:
+        resolved_image = args.image
+    elif project_profile.default_image is not None:
+        resolved_image = project_profile.default_image
+    else:
+        sys.stderr.write(
+            f"patchproof: error: verification for {project_profile.kind.value} projects "
+            f"requires --image <runner-image> (no default container image is bundled in v0.3.0)\n"
+        )
+        return ExitCode.CLI_ERROR
 
     entrypoint_cmd: tuple[str, ...]
     if args.test_command is not None:
@@ -1011,6 +1194,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sys.stdout.write(f"patchproof: Proof-of-Patch certificate written to {cert_out}\n")
         except Exception as err:
             sys.stderr.write(f"patchproof: error: failed to write certificate: {err}\n")
+
+    if getattr(args, "in_toto", None):
+        in_toto_out = pathlib.Path(args.in_toto)
+        try:
+            signing_key_pem = None
+            if args.private_key:
+                pk_path = pathlib.Path(args.private_key)
+                if pk_path.is_file():
+                    signing_key_pem = pk_path.read_text(encoding="utf-8")
+            if not cert_obj:
+                cert_obj = generate_certificate(
+                    result,
+                    patch_content=patch_content,
+                    secret_key=args.secret_key,
+                    private_key_pem=signing_key_pem,
+                    signer_identity=args.signer_identity,
+                )
+            stmt = build_in_toto_statement(cert_obj, result, patch_content=patch_content)
+            if signing_key_pem:
+                env = build_dsse_envelope(stmt, signing_key_pem, key_id=args.signer_identity)
+                in_toto_out.write_text(json.dumps(env, indent=2), encoding="utf-8")
+            else:
+                in_toto_out.write_text(json.dumps(stmt, indent=2), encoding="utf-8")
+            if not args.json:
+                sys.stdout.write(f"patchproof: in-toto attestation written to {in_toto_out}\n")
+        except Exception as err:
+            sys.stderr.write(f"patchproof: error: failed to write in-toto attestation: {err}\n")
 
     if args.markdown:
         md_out = pathlib.Path(args.markdown)

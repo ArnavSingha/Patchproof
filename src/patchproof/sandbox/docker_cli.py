@@ -157,6 +157,22 @@ class DockerCommandBuilder:
         else:
             network_arg = NetworkMode.NONE.value
 
+        git_host_path = pathlib.Path(canonical_host_path) / ".git"
+        if self.config.security.mask_git_dir:
+            if not is_staging:
+                if git_host_path.is_file():
+                    raise SandboxSecurityError(
+                        f"Git worktree pointer file ({git_host_path}) detected. "
+                        "Direct container mount of git worktree files is prohibited for security; "
+                        "use an isolated clone or ephemeral staging."
+                    )
+                if not git_host_path.is_dir():
+                    raise SandboxSecurityError(
+                        f"Direct read-only container mount requires a valid repository with a "
+                        f"'.git' directory for git credential masking ({canonical_host_path}). "
+                        "Use ephemeral staging or set mask_git_dir=False."
+                    )
+
         cmd.extend(
             [
                 "--network",
@@ -178,8 +194,19 @@ class DockerCommandBuilder:
                 str(self.config.resources.pids_limit),
                 "--mount",
                 f"type=bind,source={canonical_host_path},target={workspace}{bind_readonly}",
-                "--mount",
-                f"type=tmpfs,destination={workspace}/.git,tmpfs-size=1k,tmpfs-mode=000",
+            ]
+        )
+
+        if self.config.security.mask_git_dir:
+            cmd.extend(
+                [
+                    "--mount",
+                    f"type=tmpfs,destination={workspace}/.git,tmpfs-size=1k,tmpfs-mode=000",
+                ]
+            )
+
+        cmd.extend(
+            [
                 "--mount",
                 "type=tmpfs,destination=/tmp,tmpfs-size=64m,tmpfs-mode=1777",
             ]
@@ -252,8 +279,9 @@ class DockerCommandBuilder:
         if sec_idx + 1 >= len(cmd) or cmd[sec_idx + 1] != "no-new-privileges":
             raise SandboxSecurityError("Missing 'no-new-privileges' security option")
 
-        if not any("/.git" in arg and "type=tmpfs" in arg for arg in cmd):
-            raise SandboxSecurityError("Missing git credential mask tmpfs mount")
+        if self.config.security.mask_git_dir:
+            if not any("/.git" in arg and "type=tmpfs" in arg for arg in cmd):
+                raise SandboxSecurityError("Missing git credential mask tmpfs mount")
 
         if not any("patchproof.managed=true" in arg for arg in cmd):
             raise SandboxSecurityError("Missing required label 'patchproof.managed=true'")

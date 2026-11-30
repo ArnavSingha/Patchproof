@@ -16,7 +16,7 @@ from patchproof.core.applier import apply_patch
 from patchproof.models.patch import CanonicalPatch, ChangeType, FileDelta
 
 TEST_DIR_PARTS = {"test", "tests", "__tests__"}
-TEST_EXTENSIONS = {".py"}
+TEST_EXTENSIONS = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
 
 
 def is_test_file(path: str | pathlib.Path) -> bool:
@@ -38,10 +38,35 @@ def is_test_file(path: str | pathlib.Path) -> bool:
     if filename_lower.endswith("_test.py"):
         return True
 
+    if any(
+        filename_lower.endswith(ext)
+        for ext in (
+            ".test.ts",
+            ".spec.ts",
+            ".test.tsx",
+            ".spec.tsx",
+            ".test.js",
+            ".spec.js",
+            ".test.jsx",
+            ".spec.jsx",
+        )
+    ):
+        return True
+
     return False
 
 
-CONFIG_FILES = {"pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"}
+CONFIG_FILES = {
+    "pyproject.toml",
+    "pytest.ini",
+    "setup.cfg",
+    "tox.ini",
+    "jest.config.js",
+    "jest.config.ts",
+    "jest.config.json",
+    "vitest.config.ts",
+    "vitest.config.js",
+}
 SUSPICIOUS_CONFIG_PATTERNS = (
     "--ignore",
     "--deselect",
@@ -155,6 +180,11 @@ def _audit_single_test_delta(
     patched_text: str,
 ) -> tuple[list[TamperingViolation], int, int, int]:
     """Audit AST differences between baseline and patched content of a single test file."""
+    p_path = pathlib.PurePosixPath(delta.path)
+    if p_path.suffix.lower() in {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}:
+        from patchproof.core.polyglot_guard import audit_js_ts_test_content
+        return audit_js_ts_test_content(delta, original_text, patched_text)
+
     violations: list[TamperingViolation] = []
     tests_deleted = 0
     tests_suppressed = 0

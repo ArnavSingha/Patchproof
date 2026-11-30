@@ -10,6 +10,7 @@ from patchproof.models.sandbox import (
     ExecutionResult,
     PatchVerdict,
     RegressionClassification,
+    TestCaseResult,
     TestOutcome,
     TestRunReport,
 )
@@ -34,12 +35,13 @@ def make_dummy_comparative_result(
         '__PATCHPROOF_RUNTIME_PROFILE__={"collected_count": 2, "executed_count": 2, '
         '"executed_assertions": 5, "assertions_by_test": {}}'
     )
+    pass_case = TestCaseResult(name="test_1", outcome=TestOutcome.PASS, duration_seconds=0.05)
     base_res = ExecutionResult(
         exit_code=0,
         stdout=profile_stdout,
         duration_seconds=0.1,
         test_report=TestRunReport(
-            test_cases=(), exit_code=0, duration_seconds=0.1, total_collected=2
+            test_cases=(pass_case,), exit_code=0, duration_seconds=0.1, total_collected=1
         ),
     )
     patched_res = ExecutionResult(
@@ -47,7 +49,7 @@ def make_dummy_comparative_result(
         stdout=profile_stdout,
         duration_seconds=0.1,
         test_report=TestRunReport(
-            test_cases=(), exit_code=0, duration_seconds=0.1, total_collected=2
+            test_cases=(pass_case,), exit_code=0, duration_seconds=0.1, total_collected=1
         ),
     )
     comp_case = ComparativeTestCase(
