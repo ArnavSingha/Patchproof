@@ -1109,7 +1109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             can_p = parse_patch(patch_content)
             slice_res = slice_test_suite(repo_path, can_p)
             if not slice_res.is_full_suite_fallback and slice_res.selected_test_paths:
-                entrypoint_cmd = (entrypoint_cmd[0], "-q", *slice_res.selected_test_paths)
+                entrypoint_cmd = (entrypoint_cmd[0], "-v", *slice_res.selected_test_paths)
                 if not args.json:
                     count_tests = len(slice_res.selected_test_paths)
                     sys.stderr.write(

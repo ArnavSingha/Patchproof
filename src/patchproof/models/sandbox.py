@@ -265,7 +265,7 @@ class ContainerConfig(BaseModel):
     host_repo_path: str
     container_workspace_path: str = Field(default="/workspace")
     container_repo_base_path: str = Field(default="/repo_base")
-    entrypoint_command: tuple[str, ...] = Field(default=("pytest", "-q"))
+    entrypoint_command: tuple[str, ...] = Field(default=("pytest", "-v"))
 
     @field_validator("host_repo_path")
     @classmethod

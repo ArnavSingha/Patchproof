@@ -16,14 +16,14 @@ class TestProjectStackDetector:
 
         assert profile.kind == ProjectKind.PYTHON
         assert profile.default_image == "patchproof-runner-python:3.11"
-        assert profile.default_test_command == ("pytest", "-q")
+        assert profile.default_test_command == ("pytest", "-v")
 
     def test_detects_python_project_requirements_txt(self, tmp_path: pathlib.Path) -> None:
         (tmp_path / "requirements.txt").write_text("pytest>=8.0.0\n")
         profile = detect_project_stack(tmp_path)
 
         assert profile.kind == ProjectKind.PYTHON
-        assert profile.default_test_command == ("pytest", "-q")
+        assert profile.default_test_command == ("pytest", "-v")
 
     def test_detects_node_project_package_json(self, tmp_path: pathlib.Path) -> None:
         (tmp_path / "package.json").write_text('{"name": "foo", "scripts": {"test": "jest"}}\n')
@@ -55,4 +55,4 @@ class TestProjectStackDetector:
 
         assert profile.kind == ProjectKind.PYTHON
         assert profile.default_image == "patchproof-runner-python:3.11"
-        assert profile.default_test_command == ("pytest", "-q")
+        assert profile.default_test_command == ("pytest", "-v")

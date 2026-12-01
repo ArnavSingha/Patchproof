@@ -211,7 +211,7 @@ class TestContainerConfig:
         assert config.security.network_mode == NetworkMode.NONE
         assert config.container_workspace_path == "/workspace"
         assert config.container_repo_base_path == "/repo_base"
-        assert config.entrypoint_command == ("pytest", "-q")
+        assert config.entrypoint_command == ("pytest", "-v")
 
     def test_container_config_immutability(self) -> None:
         config = ContainerConfig(host_repo_path="/safe/repo")

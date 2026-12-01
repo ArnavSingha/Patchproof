@@ -33,7 +33,7 @@ DEFAULT_PROFILES: dict[ProjectKind, ProjectProfile] = {
     ProjectKind.PYTHON: ProjectProfile(
         kind=ProjectKind.PYTHON,
         default_image="patchproof-runner-python:3.11",
-        default_test_command=("pytest", "-q"),
+        default_test_command=("pytest", "-v"),
     ),
     ProjectKind.NODE: ProjectProfile(
         kind=ProjectKind.NODE,
