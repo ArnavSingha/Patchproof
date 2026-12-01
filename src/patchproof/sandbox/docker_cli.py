@@ -382,3 +382,34 @@ def parse_test_command(cmd_str: str) -> tuple[str, ...]:
         raise SandboxSecurityError("Custom test command cannot be empty")
 
     return tuple(parts)
+
+
+_DOCKER_TRANSPORT_SIGNATURES: tuple[tuple[str, str], ...] = (
+    ("//./pipe/docker", "Docker Desktop named pipe is unreachable."),
+    ("\\\\.\\pipe\\docker", "Docker Desktop named pipe is unreachable."),
+    ("cannot connect to the docker daemon", "Docker daemon socket is unreachable."),
+    ("is the docker daemon running", "Docker daemon is not running."),
+    (
+        "permission denied while trying to connect to the docker daemon socket",
+        "Permission denied on Docker daemon socket.",
+    ),
+    ("error during connect:", "Failed to connect to the Docker daemon."),
+)
+
+
+def classify_docker_transport_error(exit_code: int, stderr: str) -> str | None:
+    """Classify a Docker CLI daemon-transport failure from exit code and stderr.
+
+    Only inspects exit code 125 (Docker CLI / daemon failure) and requires strong
+    Docker transport signatures so container application errors are never misclassified.
+    Returns a fixed, sanitized diagnostic summary without exposing raw host paths.
+    """
+    if exit_code != 125 or not stderr:
+        return None
+
+    lowered = stderr.lower()
+    for signature, diagnostic in _DOCKER_TRANSPORT_SIGNATURES:
+        if signature in lowered:
+            return diagnostic
+
+    return None

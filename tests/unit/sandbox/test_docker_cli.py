@@ -381,3 +381,55 @@ class TestParseTestCommand:
         malicious = f"pytest {char} echo hack"
         with pytest.raises(SandboxSecurityError, match="prohibited character"):
             parse_test_command(malicious)
+
+
+class TestDockerTransportErrorClassifier:
+    """Test pure Docker daemon transport error classification."""
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "docker: error during connect: Get http://%2F%2F.%2Fpipe%2FdockerDesktopLinuxEngine/"
+            "v1.45/containers/create: open //./pipe/dockerDesktopLinuxEngine: "
+            "The system cannot find the file specified.",
+            "error during connect: open //./pipe/docker_engine: The pipe has been ended.",
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+            "Is the docker daemon running?",
+            "permission denied while trying to connect to the Docker daemon socket at "
+            "unix:///var/run/docker.sock",
+            "docker: error during connect: Post http://%2Fvar%2Frun%2Fdocker.sock: "
+            "dial unix /var/run/docker.sock: connect: connection refused",
+        ],
+    )
+    def test_classifies_exit_125_transport_errors(self, stderr: str) -> None:
+        from patchproof.sandbox.docker_cli import classify_docker_transport_error
+
+        diag = classify_docker_transport_error(125, stderr)
+        assert diag is not None
+        assert "//./pipe/" not in diag
+        assert "/var/run/docker.sock" not in diag
+
+    @pytest.mark.parametrize("exit_code", [0, 1, 2, 137])
+    def test_ignores_non_125_exit_codes_even_with_daemon_text(self, exit_code: int) -> None:
+        from patchproof.sandbox.docker_cli import classify_docker_transport_error
+
+        stderr = (
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+            "Is the docker daemon running?"
+        )
+        assert classify_docker_transport_error(exit_code, stderr) is None
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "Unable to find image 'missing:latest' locally\n"
+            "docker: Error response from daemon: pull access denied for missing.",
+            "unknown flag: --bad-flag",
+            "pipe broken in user application",
+            "test fixture referenced /var/run/docker.sock in error output",
+        ],
+    )
+    def test_ignores_non_transport_exit_125_errors(self, stderr: str) -> None:
+        from patchproof.sandbox.docker_cli import classify_docker_transport_error
+
+        assert classify_docker_transport_error(125, stderr) is None

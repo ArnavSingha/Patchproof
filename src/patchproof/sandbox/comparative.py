@@ -297,19 +297,6 @@ class ComparativeRunner:
             )
             try:
                 base_raw = self.runner.run(baseline_config)
-            except DockerUnavailableError as err:
-                dummy_res = ExecutionResult(
-                    exit_code=1,
-                    stderr=str(err),
-                    duration_seconds=0.0,
-                    failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
-                )
-                return ComparativeExecutionResult(
-                    baseline_result=dummy_res,
-                    patched_result=dummy_res,
-                    verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
-                    summary=f"Infrastructure failure: Docker daemon is unavailable ({err})",
-                )
             except UnsupportedDockerEngineError as err:
                 dummy_res = ExecutionResult(
                     exit_code=1,
@@ -322,6 +309,19 @@ class ComparativeRunner:
                     patched_result=dummy_res,
                     verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
                     summary=f"Infrastructure failure: Unsupported Docker engine ({err})",
+                )
+            except DockerUnavailableError as err:
+                dummy_res = ExecutionResult(
+                    exit_code=1,
+                    stderr=str(err),
+                    duration_seconds=0.0,
+                    failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
+                )
+                return ComparativeExecutionResult(
+                    baseline_result=dummy_res,
+                    patched_result=dummy_res,
+                    verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                    summary=f"Infrastructure failure: Docker daemon is unavailable ({err})",
                 )
 
             base_report = self.parser.parse(
@@ -357,19 +357,6 @@ class ComparativeRunner:
             )
             try:
                 patched_raw = self.runner.run(patched_config)
-            except DockerUnavailableError as err:
-                dummy_res = ExecutionResult(
-                    exit_code=1,
-                    stderr=str(err),
-                    duration_seconds=0.0,
-                    failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
-                )
-                return ComparativeExecutionResult(
-                    baseline_result=baseline_result,
-                    patched_result=dummy_res,
-                    verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
-                    summary=f"Patched run infrastructure failure: Docker unavailable ({err})",
-                )
             except UnsupportedDockerEngineError as err:
                 dummy_res = ExecutionResult(
                     exit_code=1,
@@ -382,6 +369,19 @@ class ComparativeRunner:
                     patched_result=dummy_res,
                     verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
                     summary=f"Patched run infrastructure failure: Unsupported engine ({err})",
+                )
+            except DockerUnavailableError as err:
+                dummy_res = ExecutionResult(
+                    exit_code=1,
+                    stderr=str(err),
+                    duration_seconds=0.0,
+                    failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
+                )
+                return ComparativeExecutionResult(
+                    baseline_result=baseline_result,
+                    patched_result=dummy_res,
+                    verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                    summary=f"Patched run infrastructure failure: Docker unavailable ({err})",
                 )
 
             patch_report = self.parser.parse(

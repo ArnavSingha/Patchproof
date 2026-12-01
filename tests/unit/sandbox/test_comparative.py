@@ -520,3 +520,23 @@ class TestComparativeIntegration:
         result = runner.run(config, patch_diff)
 
         assert result.verdict == PatchVerdict.ACCEPTED
+
+    def test_unsupported_engine_not_masked_by_unavailable(
+        self, repo_dir: pathlib.Path
+    ) -> None:
+        """Verify UnsupportedDockerEngineError maps to UNSUPPORTED_ENGINE."""
+        from patchproof.exceptions import UnsupportedDockerEngineError
+
+        config = ContainerConfig(host_repo_path=str(repo_dir))
+        patch_diff = (
+            "--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,3 @@\n"
+            " def add(a: int, b: int) -> int:\n+    # comment\n     return a + b\n"
+        )
+
+        mock_runner = MagicMock()
+        mock_runner.run.side_effect = UnsupportedDockerEngineError("Windows containers mode")
+        comp = ComparativeRunner(runner=mock_runner)
+        result = comp.run(config, patch_diff)
+
+        assert result.verdict == PatchVerdict.INFRASTRUCTURE_FAILURE
+        assert result.baseline_result.failure_reason == SandboxFailureReason.UNSUPPORTED_ENGINE

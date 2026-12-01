@@ -531,6 +531,107 @@ class TestContainerRunnerLifecycle:
         ]
         assert len(rm_calls) == 0
 
+    @patch.object(DockerPreflight, "check")
+    @patch("subprocess.Popen")
+    @patch("subprocess.run")
+    def test_runner_sanitizes_popen_pipe_oserror(
+        self,
+        mock_subproc_run: MagicMock,
+        mock_popen: MagicMock,
+        mock_preflight: MagicMock,
+        standard_config: ContainerConfig,
+    ) -> None:
+        mock_preflight.return_value = DockerPreflightResult(
+            is_available=True, os_type="windows", binary_path="docker.exe"
+        )
+        mock_popen.side_effect = BrokenPipeError(
+            r"[WinError 232] The pipe is being closed: \\.\pipe\dockerDesktopLinuxEngine"
+        )
+
+        runner = ContainerRunner()
+        with pytest.raises(DockerUnavailableError) as exc_info:
+            runner.run(standard_config)
+
+        msg = str(exc_info.value)
+        assert "patchproof doctor" in msg
+        assert "WinError" not in msg
+        assert "dockerDesktopLinuxEngine" not in msg
+
+    @patch.object(DockerPreflight, "check")
+    @patch("subprocess.Popen")
+    @patch("subprocess.run")
+    def test_runner_sanitizes_exit_125_daemon_pipe_stderr(
+        self,
+        mock_subproc_run: MagicMock,
+        mock_popen: MagicMock,
+        mock_preflight: MagicMock,
+        standard_config: ContainerConfig,
+    ) -> None:
+        mock_preflight.return_value = DockerPreflightResult(
+            is_available=True, os_type="windows", binary_path="docker.exe"
+        )
+
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = 125
+        mock_proc.returncode = 125
+        mock_proc.stdout = io.BytesIO(b"")
+        mock_proc.stderr = io.BytesIO(
+            b"docker: error during connect: open //./pipe/dockerDesktopLinuxEngine: "
+            b"The system cannot find the file specified.\n"
+        )
+        mock_popen.return_value = mock_proc
+
+        mock_subproc_run.return_value = subprocess.CompletedProcess(
+            args=["docker", "inspect"], returncode=1, stdout=""
+        )
+
+        runner = ContainerRunner()
+        with pytest.raises(DockerUnavailableError) as exc_info:
+            runner.run(standard_config)
+
+        msg = str(exc_info.value)
+        assert "patchproof doctor" in msg
+        assert "//./pipe/" not in msg
+        assert "dockerDesktopLinuxEngine" not in msg
+
+    @patch.object(DockerPreflight, "check")
+    @patch("subprocess.Popen")
+    @patch("subprocess.run")
+    def test_runner_does_not_misclassify_exit_1_test_stderr(
+        self,
+        mock_subproc_run: MagicMock,
+        mock_popen: MagicMock,
+        mock_preflight: MagicMock,
+        standard_config: ContainerConfig,
+    ) -> None:
+        mock_preflight.return_value = DockerPreflightResult(
+            is_available=True, os_type="linux", binary_path="/usr/bin/docker"
+        )
+
+        mock_proc = MagicMock()
+        mock_proc.poll.return_value = 1
+        mock_proc.returncode = 1
+        mock_proc.stdout = io.BytesIO(b"")
+        mock_proc.stderr = io.BytesIO(
+            b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock\n"
+        )
+        mock_popen.return_value = mock_proc
+
+        mock_subproc_run.side_effect = [
+            subprocess.CompletedProcess(
+                args=["docker", "inspect"],
+                returncode=0,
+                stdout=json.dumps({"OOMKilled": False}),
+            ),
+            subprocess.CompletedProcess(args=["docker", "inspect"], returncode=0, stdout="true\n"),
+            subprocess.CompletedProcess(args=["docker", "rm", "-f"], returncode=0, stdout="ok\n"),
+        ]
+
+        runner = ContainerRunner()
+        result = runner.run(standard_config)
+        assert result.exit_code == 1
+        assert result.failure_reason == SandboxFailureReason.EXECUTION_ERROR
+
 
 class TestOrphanSweeper:
     """Test safe detection and pruning of orphaned PatchProof containers."""

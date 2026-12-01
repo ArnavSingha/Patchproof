@@ -23,6 +23,7 @@ from patchproof.models.sandbox import (
 from patchproof.sandbox.docker_cli import (
     DockerCommandBuilder,
     DockerPreflight,
+    classify_docker_transport_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ class StreamCapture:
         self.chunks: list[bytes] = []
         self.total_bytes = 0
         self.truncated = False
+        self.read_error = False
         self.thread = threading.Thread(target=self._read_worker, daemon=True)
 
     def start(self) -> None:
@@ -85,7 +87,9 @@ class StreamCapture:
 
                 self.chunks.append(chunk)
                 self.total_bytes += len(chunk)
-        except (ValueError, OSError):
+        except OSError:
+            self.read_error = True
+        except ValueError:
             pass
 
     def get_output(self) -> str:
@@ -154,13 +158,19 @@ class ContainerRunner:
 
         try:
             # 4. Spawn container process with close_fds=True and shell=False
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                shell=False,
-                close_fds=True,
-            )
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    shell=False,
+                    close_fds=True,
+                )
+            except OSError as err:
+                raise DockerUnavailableError(
+                    "Docker daemon transport failed while starting the container. "
+                    "Run 'patchproof doctor' to verify Docker daemon status."
+                ) from err
 
             stdout_capture = StreamCapture(proc.stdout, self.max_output_bytes)
             stderr_capture = StreamCapture(proc.stderr, self.max_output_bytes)
@@ -168,24 +178,30 @@ class ContainerRunner:
             stderr_capture.start()
 
             # 5. Host-monitored execution loop
-            while True:
-                poll_res = proc.poll()
-                if poll_res is not None:
-                    exit_code = poll_res
-                    break
+            try:
+                while True:
+                    poll_res = proc.poll()
+                    if poll_res is not None:
+                        exit_code = poll_res
+                        break
 
-                elapsed = time.monotonic() - start_time
-                if elapsed >= timeout_seconds:
-                    timeout_triggered = True
-                    self._kill_container(container_name)
-                    try:
-                        exit_code = proc.wait(timeout=2.0)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        exit_code = proc.wait(timeout=1.0)
-                    break
+                    elapsed = time.monotonic() - start_time
+                    if elapsed >= timeout_seconds:
+                        timeout_triggered = True
+                        self._kill_container(container_name)
+                        try:
+                            exit_code = proc.wait(timeout=2.0)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            exit_code = proc.wait(timeout=1.0)
+                        break
 
-                time.sleep(0.05)
+                    time.sleep(0.05)
+            except OSError as err:
+                raise DockerUnavailableError(
+                    "Docker daemon transport failed during container execution. "
+                    "Run 'patchproof doctor' to verify Docker daemon status."
+                ) from err
 
             # 6. Finalize output capture
             stdout_capture.join(timeout=2.0)
@@ -195,6 +211,19 @@ class ContainerRunner:
 
             # 7. Inspect Docker exit-state to classify OOM vs Timeout vs Execution Error
             oom_killed = self._inspect_oom_killed(container_name)
+
+            if not oom_killed and not timeout_triggered:
+                transport_diag = classify_docker_transport_error(exit_code, stderr_text)
+                if transport_diag is not None:
+                    raise DockerUnavailableError(
+                        f"{transport_diag} "
+                        "Run 'patchproof doctor' to verify Docker daemon status."
+                    )
+                if exit_code == 125 and (stdout_capture.read_error or stderr_capture.read_error):
+                    raise DockerUnavailableError(
+                        "Docker stream pipe interrupted during container execution. "
+                        "Run 'patchproof doctor' to verify Docker daemon status."
+                    )
 
         finally:
             # 8. Defensive host child process reaping
