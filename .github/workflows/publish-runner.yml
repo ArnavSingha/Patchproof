@@ -84,7 +84,7 @@ jobs:
       - name: Verify signed container image with Cosign
         run: |
           cosign verify \
-            --certificate-identity-regexp '^https://github\.com/ArnavSingha/PatchProof/\.github/workflows/publish-runner\.yml@refs/(heads/main|tags/v.*)$' \
+            --certificate-identity-regexp '^https://github\.com/ArnavSingha/Patchproof/\.github/workflows/publish-runner\.yml@refs/(heads/main|tags/v.*)$' \
             --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
             "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-push.outputs.digest }}"
 
