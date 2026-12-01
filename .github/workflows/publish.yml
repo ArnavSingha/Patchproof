@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/patchproof
+      url: https://pypi.org/p/patchproof-core
     permissions:
       id-token: write
     steps:

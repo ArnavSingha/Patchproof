@@ -87,7 +87,7 @@ runs:
         if [ -f "$PKG_DIR/pyproject.toml" ]; then
           pip install "$PKG_DIR"
         else
-          pip install patchproof
+          pip install patchproof-core
         fi
 
     - name: Run PatchProof Doctor

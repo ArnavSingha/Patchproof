@@ -3,8 +3,8 @@ requires = ["setuptools>=68.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "patchproof"
-version = "0.3.0"
+name = "patchproof-core"
+version = "0.3.1"
 description = "Deterministic code-patch verification and reliability engine for AI-assisted engineering"
 readme = "README.md"
 authors = [{ name = "PatchProof Team" }]

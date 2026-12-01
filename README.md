@@ -31,8 +31,10 @@ PatchProof is an independent verification subsystem designed to evaluate, test, 
 ### Installation
 
 ```bash
-pip install patchproof
+pip install patchproof-core
 ```
+
+*(Installs the `patchproof` CLI and `import patchproof` Python package.)*
 
 Or install in development mode from source:
 
