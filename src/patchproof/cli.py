@@ -17,7 +17,7 @@ from patchproof.core.agent_init import (
     init_claude_config,
     init_cursor_config,
 )
-from patchproof.core.detector import detect_project_stack
+from patchproof.core.detector import ProjectKind, detect_project_stack
 from patchproof.core.git_provider import (
     get_head_diff,
     get_uncommitted_diff,
@@ -67,6 +67,7 @@ from patchproof.sandbox.setup_runner import (
     DEFAULT_RUNNER_TAG,
     build_runner_from_repo,
     build_runner_image,
+    ensure_dependency_image,
 )
 
 logger = logging.getLogger(__name__)
@@ -231,6 +232,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="PATH",
         help="Write standalone SVG verification badge to specified path",
+    )
+    verify_parser.add_argument(
+        "--no-auto-deps",
+        action="store_true",
+        help="Disable automatic cached dependency image resolution for Python repositories",
     )
 
     setup_runner_parser = subparsers.add_parser(
@@ -1118,6 +1124,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
         except Exception:
             pass
+
+    # 3.9. Auto-resolve cached Python dependency runner image (DEFER-1)
+    if (
+        args.image is None
+        and project_profile.kind == ProjectKind.PYTHON
+        and project_profile.default_image is not None
+        and not getattr(args, "no_auto_deps", False)
+    ):
+        try:
+            dep_image = ensure_dependency_image(
+                repo_path,
+                base_image=project_profile.default_image,
+            )
+            if dep_image != resolved_image and not args.json:
+                sys.stderr.write(f"patchproof: using cached dependency runner '{dep_image}'\n")
+            resolved_image = dep_image
+        except SandboxSecurityError as err:
+            sys.stderr.write(f"patchproof: dependency manifest security error: {err}\n")
+            return ExitCode.REJECTED
+        except (DockerUnavailableError, UnsupportedDockerEngineError) as err:
+            sys.stderr.write(f"patchproof: infrastructure error: {err}\n")
+            return ExitCode.INFRASTRUCTURE_FAILURE
 
     # 4. Construct configuration
     try:

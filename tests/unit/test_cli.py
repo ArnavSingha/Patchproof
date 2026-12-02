@@ -430,7 +430,15 @@ class TestCliReporting:
         mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
         mock_runner_cls.return_value = mock_runner
 
-        ret = main(["verify", str(patch_file), "--test-command", "pytest tests/test_calc.py -q"])
+        ret = main(
+            [
+                "verify",
+                str(patch_file),
+                "--no-auto-deps",
+                "--test-command",
+                "pytest tests/test_calc.py -q",
+            ]
+        )
         assert ret == ExitCode.ACCEPTED
 
         mock_runner.run.assert_called_once()
@@ -450,7 +458,7 @@ class TestCliReporting:
         mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
         mock_runner_cls.return_value = mock_runner
 
-        ret = main(["verify", str(patch_file), "-c", "pytest -k test_foo"])
+        ret = main(["verify", str(patch_file), "--no-auto-deps", "-c", "pytest -k test_foo"])
         assert ret == ExitCode.ACCEPTED
 
         mock_runner.run.assert_called_once()

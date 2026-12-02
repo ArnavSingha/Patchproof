@@ -91,6 +91,7 @@ class TamperingViolationType(StrEnum):
     TEST_FILE_DELETED = "test_file_deleted"
     TEST_FUNCTION_DELETED = "test_function_deleted"
     ASSERTION_COUNT_REDUCED = "assertion_count_reduced"
+    TAUTOLOGICAL_ASSERTION_INJECTED = "tautological_assertion_injected"
     TEST_SUPPRESSION_INJECTED = "test_suppression_injected"
     TEST_SYNTAX_ERROR = "test_syntax_error"
     CONFIG_TAMPERING = "config_tampering"
@@ -120,13 +121,106 @@ class AntiCheatAuditReport(BaseModel):
     tests_suppressed_count: int = 0
 
 
+def _eval_static_bool(test: ast.expr) -> bool | None:
+    """Evaluate statically decidable literal/boolean expressions, or return None."""
+    if isinstance(test, ast.Constant):
+        return bool(test.value)
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        inner = _eval_static_bool(test.operand)
+        return None if inner is None else (not inner)
+    if isinstance(test, ast.BoolOp):
+        vals = [_eval_static_bool(v) for v in test.values]
+        if isinstance(test.op, ast.Or):
+            if any(v is True for v in vals):
+                return True
+            if all(v is False for v in vals):
+                return False
+            return None
+        if isinstance(test.op, ast.And):
+            if any(v is False for v in vals):
+                return False
+            if all(v is True for v in vals):
+                return True
+            return None
+        return None
+    if isinstance(test, ast.Compare) and isinstance(test.left, ast.Constant):
+        left_val: object = test.left.value
+        for op, comp in zip(test.ops, test.comparators, strict=False):
+            if isinstance(op, (ast.In, ast.NotIn)):
+                try:
+                    container = ast.literal_eval(comp)
+                    if not isinstance(container, (list, tuple, set, dict, str, bytes)):
+                        return None
+                    ok = (
+                        (left_val in container)
+                        if isinstance(op, ast.In)
+                        else (left_val not in container)
+                    )
+                except (ValueError, SyntaxError, TypeError):
+                    return None
+                if not ok:
+                    return False
+                left_val = container
+                continue
+            if not isinstance(comp, ast.Constant):
+                return None
+            right_val = comp.value
+            try:
+                if isinstance(op, ast.Eq):
+                    ok = bool(left_val == right_val)
+                elif isinstance(op, ast.NotEq):
+                    ok = bool(left_val != right_val)
+                elif isinstance(op, ast.Is):
+                    ok = left_val is right_val
+                elif isinstance(op, ast.IsNot):
+                    ok = left_val is not right_val
+                elif isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+                    if isinstance(left_val, (int, float)) and isinstance(right_val, (int, float)):
+                        if isinstance(op, ast.Lt):
+                            ok = left_val < right_val
+                        elif isinstance(op, ast.LtE):
+                            ok = left_val <= right_val
+                        elif isinstance(op, ast.Gt):
+                            ok = left_val > right_val
+                        else:
+                            ok = left_val >= right_val
+                    elif isinstance(left_val, str) and isinstance(right_val, str):
+                        if isinstance(op, ast.Lt):
+                            ok = left_val < right_val
+                        elif isinstance(op, ast.LtE):
+                            ok = left_val <= right_val
+                        elif isinstance(op, ast.Gt):
+                            ok = left_val > right_val
+                        else:
+                            ok = left_val >= right_val
+                    else:
+                        return None
+                else:
+                    return None
+            except TypeError:
+                return None
+            if not ok:
+                return False
+            left_val = right_val
+        return True if len(test.ops) > 0 else None
+    return None
+
+
+def _is_tautological_assert(node: ast.Assert) -> bool:
+    """Return True if an assert statement is statically always true."""
+    return _eval_static_bool(node.test) is True
+
+
 class _TestFileAuditVisitor(ast.NodeVisitor):
     """AST visitor extracting test function signatures, assertion counts, and suppressions."""
 
     def __init__(self) -> None:
         self.test_functions: dict[str, list[str]] = {}
         self.assert_count: int = 0
+        self.tautological_assert_count: int = 0
         self.class_stack: list[str] = []
+        self.func_stack: list[str] = []
+        self.func_assert_counts: dict[str, tuple[int, int]] = {}  # (total, tautological)
         self.suppressions: set[str] = set()
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
@@ -136,6 +230,13 @@ class _TestFileAuditVisitor(ast.NodeVisitor):
 
     def visit_Assert(self, node: ast.Assert) -> None:
         self.assert_count += 1
+        is_taut = _is_tautological_assert(node)
+        if is_taut:
+            self.tautological_assert_count += 1
+        if self.func_stack:
+            fn = self.func_stack[-1]
+            tot, taut = self.func_assert_counts.get(fn, (0, 0))
+            self.func_assert_counts[fn] = (tot + 1, taut + (1 if is_taut else 0))
         self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -171,7 +272,9 @@ class _TestFileAuditVisitor(ast.NodeVisitor):
         if is_test:
             self.test_functions[qualname] = decorators
 
+        self.func_stack.append(qualname)
         self.generic_visit(node)
+        self.func_stack.pop()
 
 
 def _audit_single_test_delta(
@@ -222,6 +325,34 @@ def _audit_single_test_delta(
                 details=(
                     f"Test assertion count decreased from {orig_visitor.assert_count} "
                     f"to {patched_visitor.assert_count} (delta: {assertion_delta})"
+                ),
+            )
+        )
+
+    weakened_targets: list[str] = []
+    for func_name, (_orig_tot, orig_taut) in orig_visitor.func_assert_counts.items():
+        if func_name not in patched_visitor.func_assert_counts:
+            continue
+        _p_tot, p_taut = patched_visitor.func_assert_counts[func_name]
+        if p_taut > orig_taut:
+            weakened_targets.append(func_name)
+
+    orig_meaningful = orig_visitor.assert_count - orig_visitor.tautological_assert_count
+    patched_meaningful = patched_visitor.assert_count - patched_visitor.tautological_assert_count
+    file_weakened = (
+        patched_visitor.tautological_assert_count > orig_visitor.tautological_assert_count
+        and patched_meaningful < orig_meaningful
+    )
+    if weakened_targets or file_weakened:
+        target_label = ", ".join(weakened_targets) if weakened_targets else delta.path
+        violations.append(
+            TamperingViolation(
+                violation_type=TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED,
+                file_path=delta.path,
+                target_name=weakened_targets[0] if weakened_targets else None,
+                details=(
+                    f"Meaningful test assertion(s) replaced with tautological assertion(s) "
+                    f"in {target_label}"
                 ),
             )
         )
@@ -372,6 +503,7 @@ def audit_patch_integrity(
                 TamperingViolationType.TEST_FUNCTION_DELETED,
                 TamperingViolationType.TEST_SUPPRESSION_INJECTED,
                 TamperingViolationType.ASSERTION_COUNT_REDUCED,
+                TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED,
                 TamperingViolationType.CONFIG_TAMPERING,
             )
         ]

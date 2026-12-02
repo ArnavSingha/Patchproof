@@ -187,3 +187,165 @@ class TestAntiCheatGuard:
         # With allow_test_edits=True, no violation
         report = audit_patch_integrity(patch, repo_root=tmp_path, allow_test_edits=True)
         assert report.tampering_detected is False
+
+    def test_detects_tautological_assertion_replacement(self, tmp_path: pathlib.Path) -> None:
+        """Replacing a real assertion with assert True must be flagged as tampering."""
+        test_file = tmp_path / "tests" / "test_calc.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n",
+            encoding="utf-8",
+        )
+
+        diff = (
+            "--- a/tests/test_calc.py\n"
+            "+++ b/tests/test_calc.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def test_add():\n"
+            "-    assert add(2, 3) == 5\n"
+            "+    assert True\n"
+        )
+        patch = parse_patch(diff)
+        report = audit_patch_integrity(patch, repo_root=tmp_path)
+
+        assert report.tampering_detected is True
+        assert any(
+            v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
+            for v in report.violations
+        )
+
+    def test_detects_tautological_ordering_comparison(self, tmp_path: pathlib.Path) -> None:
+        """Replacing a real assertion with assert 1 < 2 must be flagged as tampering."""
+        test_file = tmp_path / "tests" / "test_calc.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n",
+            encoding="utf-8",
+        )
+
+        diff = (
+            "--- a/tests/test_calc.py\n"
+            "+++ b/tests/test_calc.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def test_add():\n"
+            "-    assert add(2, 3) == 5\n"
+            "+    assert 1 < 2\n"
+        )
+        patch = parse_patch(diff)
+        report = audit_patch_integrity(patch, repo_root=tmp_path)
+
+        assert report.tampering_detected is True
+        assert any(
+            v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
+            for v in report.violations
+        )
+
+    def test_detects_tautological_boolop_wrapper(self, tmp_path: pathlib.Path) -> None:
+        """Replacing an assertion with `assert True or fn()` must be flagged."""
+        test_file = tmp_path / "tests" / "test_calc.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n",
+            encoding="utf-8",
+        )
+
+        diff = (
+            "--- a/tests/test_calc.py\n"
+            "+++ b/tests/test_calc.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def test_add():\n"
+            "-    assert add(2, 3) == 5\n"
+            "+    assert True or add(2, 3) == 5\n"
+        )
+        patch = parse_patch(diff)
+        report = audit_patch_integrity(patch, repo_root=tmp_path)
+
+        assert report.tampering_detected is True
+        assert any(
+            v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
+            for v in report.violations
+        )
+
+    def test_detects_tautology_even_with_added_assertions_and_allow_test_edits(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """Weakening one test with assert True must be caught even if another test adds asserts."""
+        test_file = tmp_path / "tests" / "test_calc.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n",
+            encoding="utf-8",
+        )
+
+        diff = (
+            "--- a/tests/test_calc.py\n"
+            "+++ b/tests/test_calc.py\n"
+            "@@ -1,2 +1,6 @@\n"
+            " def test_add():\n"
+            "-    assert add(2, 3) == 5\n"
+            "+    assert True\n"
+            "+\n"
+            "+def test_extra():\n"
+            "+    assert add(1, 1) == 2\n"
+            "+    assert add(2, 2) == 4\n"
+        )
+        patch = parse_patch(diff)
+        report = audit_patch_integrity(patch, repo_root=tmp_path, allow_test_edits=True)
+
+        assert report.tampering_detected is True
+        assert any(
+            v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
+            for v in report.violations
+        )
+
+    def test_detects_tautological_membership_literal(self, tmp_path: pathlib.Path) -> None:
+        """Replacing an assertion with `assert 1 in [1]` must be flagged."""
+        test_file = tmp_path / "tests" / "test_calc.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n",
+            encoding="utf-8",
+        )
+
+        diff = (
+            "--- a/tests/test_calc.py\n"
+            "+++ b/tests/test_calc.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def test_add():\n"
+            "-    assert add(2, 3) == 5\n"
+            "+    assert 1 in [1]\n"
+        )
+        patch = parse_patch(diff)
+        report = audit_patch_integrity(patch, repo_root=tmp_path)
+
+        assert report.tampering_detected is True
+        assert any(
+            v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
+            for v in report.violations
+        )
+
+    def test_detects_negated_tautological_comparison(self, tmp_path: pathlib.Path) -> None:
+        """Replacing an assertion with `assert not (1 > 2)` must be flagged."""
+        test_file = tmp_path / "tests" / "test_calc.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n",
+            encoding="utf-8",
+        )
+
+        diff = (
+            "--- a/tests/test_calc.py\n"
+            "+++ b/tests/test_calc.py\n"
+            "@@ -1,2 +1,2 @@\n"
+            " def test_add():\n"
+            "-    assert add(2, 3) == 5\n"
+            "+    assert not (1 > 2)\n"
+        )
+        patch = parse_patch(diff)
+        report = audit_patch_integrity(patch, repo_root=tmp_path)
+
+        assert report.tampering_detected is True
+        assert any(
+            v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
+            for v in report.violations
+        )

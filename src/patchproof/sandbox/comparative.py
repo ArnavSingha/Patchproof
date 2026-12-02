@@ -17,6 +17,7 @@ from patchproof.core.search_replace import SEARCH_START, parse_search_replace
 from patchproof.core.sparse_tree import (
     compute_minimal_common_ancestor,
     extract_patch_modified_paths,
+    is_safe_sparse_subtree,
     should_use_sparse_extraction,
 )
 from patchproof.exceptions import (
@@ -202,7 +203,11 @@ class ComparativeRunner:
         subtree_target: str | None = None
         modified_paths = extract_patch_modified_paths(canonical_patch)
         if modified_paths and should_use_sparse_extraction(modified_paths):
-            subtree_target = compute_minimal_common_ancestor(modified_paths)
+            candidate_subtree = compute_minimal_common_ancestor(modified_paths)
+            if candidate_subtree and is_safe_sparse_subtree(
+                config.host_repo_path, candidate_subtree
+            ):
+                subtree_target = candidate_subtree
 
         try:
             # Step 2: Populate staging repositories concurrently

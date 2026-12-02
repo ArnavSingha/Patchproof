@@ -63,6 +63,12 @@ def test_concurrent_staging_git_repo(
 
 def test_sparse_staging_when_common_ancestor_detected(dummy_config: ContainerConfig) -> None:
     """Verify that when patch modified files share a common ancestor, subtree is passed."""
+    repo_root = pathlib.Path(dummy_config.host_repo_path)
+    (repo_root / "test_dummy.py").unlink(missing_ok=True)
+    (repo_root / "services" / "auth" / "tests").mkdir(parents=True, exist_ok=True)
+    (repo_root / "services" / "auth" / "tests" / "test_auth.py").write_text(
+        "def test_auth(): assert True\n", encoding="utf-8"
+    )
     mock_runner = MagicMock()
     mock_runner.run.return_value = ExecutionResult(
         exit_code=0,

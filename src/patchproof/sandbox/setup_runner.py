@@ -11,6 +11,7 @@ import sys
 from typing import IO
 
 from patchproof.exceptions import DockerUnavailableError
+from patchproof.sandbox.deps import compute_deps_cache_key, extract_python_dependencies
 from patchproof.sandbox.docker_cli import DockerPreflight
 
 logger = logging.getLogger(__name__)
@@ -259,3 +260,176 @@ def build_runner_from_repo(
             stderr_stream=stderr_stream,
         )
         return exit_code, tag
+
+
+def _docker_image_inspect(image_tag: str, fmt: str) -> subprocess.CompletedProcess[str]:
+    """Run `docker image inspect` with timeout/OSError mapped to DockerUnavailableError."""
+    try:
+        return subprocess.run(
+            ["docker", "image", "inspect", "--format", fmt, image_tag],
+            capture_output=True,
+            text=True,
+            shell=False,
+            timeout=10.0,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise DockerUnavailableError(
+            f"Docker daemon timed out or failed inspecting image '{image_tag}'."
+        ) from exc
+
+
+def ensure_dependency_image(
+    repo_path: pathlib.Path | str,
+    base_image: str = DEFAULT_RUNNER_TAG,
+    timeout_seconds: float | None = 600.0,
+    stdout_stream: IO[str] | object | None = None,
+    stderr_stream: IO[str] | object | None = None,
+) -> str:
+    """Resolve and cache a hardened runner image with baseline Python dependencies.
+
+    Returns base_image immediately if no third-party dependencies are declared.
+    Uses a controlled temporary build context containing only a generated
+    requirements file and Dockerfile (never mounting or copying the repo).
+    """
+    specs = extract_python_dependencies(repo_path)
+    if not specs:
+        return base_image
+
+    out = stdout_stream or sys.stdout
+    err = stderr_stream or sys.stderr
+
+    DockerPreflight(timeout_seconds=5.0).check()
+
+    # Inspect base image ID; build base_image if absent
+    base_inspect = _docker_image_inspect(base_image, "{{.Id}}")
+
+    if base_inspect.returncode != 0 or not base_inspect.stdout.strip():
+        build_rc = build_runner_image(
+            image_tag=base_image,
+            quiet=True,
+            timeout_seconds=timeout_seconds,
+            stdout_stream=out,
+            stderr_stream=err,
+        )
+        if build_rc != 0:
+            raise DockerUnavailableError(
+                f"Failed to build base runner image '{base_image}' (exit code {build_rc})."
+            )
+        base_inspect = _docker_image_inspect(base_image, "{{.Id}}")
+
+    base_id = base_inspect.stdout.strip() or base_image
+    cache_key = compute_deps_cache_key(base_id, specs)
+    target_tag = f"patchproof-runner-deps:{cache_key}"
+
+    cache_inspect = _docker_image_inspect(target_tag, "{{.Id}}")
+    if cache_inspect.returncode == 0:
+        return target_tag
+
+    import tempfile
+
+    arch_inspect = _docker_image_inspect(base_image, "{{.Architecture}}")
+    arch = arch_inspect.stdout.strip().lower() if arch_inspect.returncode == 0 else "amd64"
+    if arch in ("arm64", "aarch64"):
+        platform_tags = [
+            "--platform", "manylinux2014_aarch64",
+            "--platform", "manylinux_2_17_aarch64",
+            "--platform", "manylinux_2_28_aarch64",
+            "--platform", "linux_aarch64",
+        ]
+    else:
+        platform_tags = [
+            "--platform", "manylinux2014_x86_64",
+            "--platform", "manylinux_2_17_x86_64",
+            "--platform", "manylinux_2_28_x86_64",
+            "--platform", "linux_x86_64",
+        ]
+
+    dockerfile_content = (
+        f"FROM {base_image}\n"
+        "USER root\n"
+        "COPY requirements.patchproof.txt /tmp/requirements.patchproof.txt\n"
+        "COPY wheelhouse /tmp/wheelhouse\n"
+        "RUN pip install --no-cache-dir --no-index --find-links=/tmp/wheelhouse "
+        "--only-binary=:all: -r /tmp/requirements.patchproof.txt "
+        "&& rm -rf /tmp/wheelhouse /tmp/requirements.patchproof.txt /root/.cache\n"
+        "USER 10001:10001\n"
+        "WORKDIR /workspace\n"
+    )
+    reqs_content = "\n".join(specs) + "\n"
+
+    with tempfile.TemporaryDirectory(prefix="patchproof-deps-build-") as tmp_dir:
+        tmp_path = pathlib.Path(tmp_dir)
+        df_path = tmp_path / "Dockerfile"
+        reqs_path = tmp_path / "requirements.patchproof.txt"
+        wheelhouse_dir = tmp_path / "wheelhouse"
+        wheelhouse_dir.mkdir(parents=True, exist_ok=True)
+        df_path.write_text(dockerfile_content, encoding="utf-8")
+        reqs_path.write_text(reqs_content, encoding="utf-8")
+
+        try:
+            dl_res = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "download",
+                    "--only-binary=:all:",
+                    *platform_tags,
+                    "--python-version",
+                    "3.11",
+                    "--implementation",
+                    "cp",
+                    "--abi",
+                    "cp311",
+                    "--dest",
+                    str(wheelhouse_dir),
+                    "-r",
+                    str(reqs_path),
+                ],
+                capture_output=True,
+                text=True,
+                shell=False,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise DockerUnavailableError(
+                f"Failed to download binary wheels for '{target_tag}'."
+            ) from exc
+        if dl_res.returncode != 0:
+            err_tail = "\n".join((dl_res.stderr or dl_res.stdout or "").splitlines()[-10:])
+            raise DockerUnavailableError(
+                f"Failed to download binary wheels for '{target_tag}': {err_tail}"
+            )
+
+        try:
+            res = subprocess.run(
+                [
+                    "docker",
+                    "build",
+                    "--network",
+                    "none",
+                    "-t",
+                    target_tag,
+                    "-f",
+                    str(df_path),
+                    str(tmp_path),
+                ],
+                capture_output=True,
+                text=True,
+                shell=False,
+                timeout=timeout_seconds,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise DockerUnavailableError(
+                f"Docker daemon timed out or failed building dependency image '{target_tag}'."
+            ) from exc
+        if res.returncode != 0:
+            err_tail = "\n".join((res.stderr or res.stdout or "").splitlines()[-10:])
+            raise DockerUnavailableError(
+                f"Failed to build dependency runner image '{target_tag}': {err_tail}"
+            )
+
+    return target_tag
