@@ -27,6 +27,7 @@ jobs:
           slice: "true"
           anti_cheat: "true"
           disambiguate_flakes: "true"
+          test_command: "pytest tests/unit -v"
           timeout: "120"
           comment_pr: "true"
           github_token: ${{ secrets.GITHUB_TOKEN }}

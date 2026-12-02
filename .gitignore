@@ -46,6 +46,7 @@ graphify-out/
 
 # External & Local agent configuration (kept private)
 .agents/
+.gravitas/
 AGENTS.md
 scripts/query_skills.py
 
