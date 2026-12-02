@@ -349,3 +349,54 @@ class TestAntiCheatGuard:
             v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
             for v in report.violations
         )
+
+    def test_audit_uses_baseline_ref_head_tilde_one(self, tmp_path: pathlib.Path) -> None:
+        """When auditing --head commits, baseline_ref='HEAD~1' reads pre-commit test content."""
+        import subprocess
+
+        subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "test@example.com"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Test"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+        test_file = tmp_path / "tests" / "test_calc.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "base"], cwd=tmp_path, check=True, capture_output=True
+        )
+
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n    assert add(0, 0) == 0\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "head"], cwd=tmp_path, check=True, capture_output=True
+        )
+
+        diff = subprocess.run(
+            ["git", "diff", "HEAD~1", "HEAD"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        patch = parse_patch(diff)
+
+        report = audit_patch_integrity(patch, repo_root=tmp_path, baseline_ref="HEAD~1")
+        assert report.tampering_detected is False
+        assert report.assertion_delta == 1

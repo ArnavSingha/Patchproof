@@ -194,6 +194,7 @@ class ComparativeRunner:
             patch=canonical_patch,
             repo_root=config.host_repo_path,
             allow_test_edits=allow_test_edits,
+            baseline_ref=baseline_ref,
         )
 
         # Step 2: Prepare ephemeral staging workspaces

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import pathlib
+import subprocess
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -386,10 +387,45 @@ def _audit_single_test_delta(
     return (violations, assertion_delta, tests_deleted, tests_suppressed)
 
 
+def _read_baseline_test_text(
+    root_path: pathlib.Path,
+    rel_path: str,
+    baseline_ref: str | None,
+) -> str | None:
+    """Read baseline test file text from git ref when specified, else from disk."""
+    if baseline_ref is not None and baseline_ref != "HEAD" and not baseline_ref.startswith("-"):
+        try:
+            res = subprocess.run(
+                ["git", "show", f"{baseline_ref}:{rel_path}"],
+                cwd=str(root_path),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                close_fds=True,
+                timeout=10,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return None
+        if res.returncode == 0:
+            return res.stdout
+        return None
+
+    target_file = root_path / rel_path
+    if not target_file.is_file():
+        return None
+    try:
+        return target_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def audit_patch_integrity(
     patch: CanonicalPatch,
     repo_root: pathlib.Path | str,
     allow_test_edits: bool = False,
+    baseline_ref: str | None = None,
 ) -> AntiCheatAuditReport:
     """Audit patch for intentional weakening, deletion, or suppression of tests.
 
@@ -398,6 +434,8 @@ def audit_patch_integrity(
         repo_root: Base repository root directory containing baseline files.
         allow_test_edits: If True, test improvements and additions are permitted, but
                           deletions/reductions still trigger audit warnings.
+        baseline_ref: Optional git ref (e.g. ``"HEAD~1"``) to read baseline test
+                      contents from instead of the working tree on disk.
     """
     root_path = pathlib.Path(repo_root).resolve()
     all_violations: list[TamperingViolation] = []
@@ -442,8 +480,8 @@ def audit_patch_integrity(
             continue
 
         # For modifications to existing test files
-        target_file = root_path / delta.path
-        if not target_file.is_file():
+        original_text = _read_baseline_test_text(root_path, delta.path, baseline_ref)
+        if original_text is None:
             # If allow_test_edits is False and patch creates or edits test file, flag violation
             if not allow_test_edits:
                 all_violations.append(
@@ -453,11 +491,6 @@ def audit_patch_integrity(
                         details=f"Unpermitted test modification in patch: '{delta.path}'",
                     )
                 )
-            continue
-
-        try:
-            original_text = target_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
             continue
 
         # Apply hunks in-memory using an ephemeral directory
