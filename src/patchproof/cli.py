@@ -1161,12 +1161,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # 5. Execute comparative verification
     runner = ComparativeRunner()
+    baseline_ref = "HEAD~1" if getattr(args, "head", False) else "HEAD"
     try:
         result = runner.run(
             config,
             patch_content,
             disambiguate_flakes=args.disambiguate_flakes,
             allow_test_edits=args.allow_test_edits,
+            baseline_ref=baseline_ref,
         )
     except SandboxSecurityError as err:
         sys.stderr.write(f"patchproof: security error: {err}\n")

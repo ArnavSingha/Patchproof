@@ -28,6 +28,9 @@ inputs:
   image:
     description: "Docker runner container image (default: auto-detected)"
     required: false
+  timeout:
+    description: "Per-run container execution timeout in seconds (default: 15.0)"
+    required: false
   html_report:
     description: "Path to output standalone visual HTML evidence report"
     required: false
@@ -111,6 +114,7 @@ runs:
         INPUT_DISAMBIGUATE_FLAKES: ${{ inputs.disambiguate_flakes }}
         INPUT_TEST_COMMAND: ${{ inputs.test_command }}
         INPUT_IMAGE: ${{ inputs.image }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
         INPUT_HTML_REPORT: ${{ inputs.html_report }}
         INPUT_CERT: ${{ inputs.cert }}
         INPUT_IN_TOTO: ${{ inputs.in_toto }}
@@ -142,6 +146,10 @@ runs:
 
         if [ -n "$INPUT_IMAGE" ]; then
           ARGS+=("--image" "$INPUT_IMAGE")
+        fi
+
+        if [ -n "$INPUT_TIMEOUT" ]; then
+          ARGS+=("--timeout" "$INPUT_TIMEOUT")
         fi
 
         if [ -n "$INPUT_HTML_REPORT" ]; then

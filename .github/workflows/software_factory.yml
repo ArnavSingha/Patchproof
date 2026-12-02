@@ -54,7 +54,7 @@ jobs:
             echo "lineage=$LINEAGE" >> $GITHUB_OUTPUT
           fi
 
-      - name: Execute Lineage A (Level 4: Contained / Autonomous Ship)
+      - name: "Execute Lineage A (Level 4: Contained / Autonomous Ship)"
         if: steps.blast_radius.outputs.lineage == 'lineage_a'
         run: |
           echo "======================================================="
@@ -65,7 +65,7 @@ jobs:
           pytest -q
           echo "Lineage A validation passed. Patch verified for autonomous production release."
 
-      - name: Execute Lineage B (Level 3: Breaking / Ephemeral Sandbox)
+      - name: "Execute Lineage B (Level 3: Breaking / Ephemeral Sandbox)"
         if: steps.blast_radius.outputs.lineage == 'lineage_b'
         run: |
           echo "======================================================="

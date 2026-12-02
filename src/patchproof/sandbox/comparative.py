@@ -149,6 +149,7 @@ class ComparativeRunner:
         patch: CanonicalPatch | str,
         disambiguate_flakes: bool = False,
         allow_test_edits: bool = False,
+        baseline_ref: str = "HEAD",
     ) -> ComparativeExecutionResult:
         """Execute baseline and patched container runs, isolating workspaces and verifying.
 
@@ -218,14 +219,14 @@ class ComparativeRunner:
                         fut_base = executor.submit(
                             export_git_tree,
                             config.host_repo_path,
-                            "HEAD",
+                            baseline_ref,
                             baseline_staging,
                             subtree=subtree_target,
                         )
                         fut_patch = executor.submit(
                             export_git_tree,
                             config.host_repo_path,
-                            "HEAD",
+                            baseline_ref,
                             patched_staging,
                             subtree=subtree_target,
                         )

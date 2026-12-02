@@ -27,5 +27,6 @@ jobs:
           slice: "true"
           anti_cheat: "true"
           disambiguate_flakes: "true"
+          timeout: "120"
           comment_pr: "true"
           github_token: ${{ secrets.GITHUB_TOKEN }}

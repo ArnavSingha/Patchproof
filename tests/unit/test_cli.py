@@ -530,6 +530,7 @@ class TestCliReporting:
         assert ret == ExitCode.ACCEPTED
         mock_get_head.assert_called_once_with(tmp_path)
         mock_runner.run.assert_called_once()
+        assert mock_runner.run.call_args.kwargs.get("baseline_ref") == "HEAD~1"
 
     def test_main_verify_mutually_exclusive_inputs(
         self,
