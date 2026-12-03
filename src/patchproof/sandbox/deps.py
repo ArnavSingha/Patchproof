@@ -115,6 +115,11 @@ def _parse_pyproject_deps(content: str) -> list[str]:
     return collected
 
 
+_SELF_EDITABLE_RE = re.compile(
+    rf"^(?:(?:-e|--editable)\s+)?\.{_PEP508_EXTRAS}$"
+)
+
+
 def _parse_requirements_lines(content: str) -> list[str]:
     """Extract requirement lines from a requirements*.txt manifest, stripping comments."""
     collected: list[str] = []
@@ -122,6 +127,10 @@ def _parse_requirements_lines(content: str) -> list[str]:
         # Strip inline comments preceded by whitespace
         line = re.sub(r"\s+#.*$", "", raw_line).strip()
         if not line or line.startswith("#"):
+            continue
+        # Self-referential editable/local installs (e.g. `-e .` or `-e .[dev]`)
+        # are already mounted at /workspace in the sandbox container.
+        if _SELF_EDITABLE_RE.match(line):
             continue
         collected.append(line)
     return collected

@@ -148,6 +148,18 @@ class TestCacheKeyAndImageBuilder:
     def test_empty_deps_returns_default_runner_tag(self, tmp_path: pathlib.Path) -> None:
         assert ensure_dependency_image(tmp_path) == DEFAULT_RUNNER_TAG
 
+    def test_skips_self_editable_entries_in_requirements(self, tmp_path: pathlib.Path) -> None:
+        (tmp_path / "requirements.txt").write_text(
+            "-e .[brotli,cli,http2,socks,zstd]\n-e .\npytest>=8.0.0\n",
+            encoding="utf-8",
+        )
+        assert extract_python_dependencies(tmp_path) == ("pytest>=8.0.0",)
+
+    def test_rejects_non_self_editable_path_in_requirements(self, tmp_path: pathlib.Path) -> None:
+        (tmp_path / "requirements.txt").write_text("-e ../other_pkg\n", encoding="utf-8")
+        with pytest.raises(SandboxSecurityError):
+            extract_python_dependencies(tmp_path)
+
     @patch("patchproof.sandbox.deps.is_git_repository", return_value=False)
     @patch("patchproof.sandbox.setup_runner.subprocess.run")
     @patch("patchproof.sandbox.setup_runner.DockerPreflight")
