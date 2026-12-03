@@ -49,6 +49,7 @@ patchproof = "patchproof.cli:main"
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
+    "hypothesis>=6.100.0",
     "ruff>=0.4.0",
     "mypy>=1.10.0",
     "build>=1.0.0",

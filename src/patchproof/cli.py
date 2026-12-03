@@ -367,6 +367,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to Ed25519 public key file (.pub / PEM)",
     )
 
+    explain_parser = subparsers.add_parser(
+        "explain",
+        help="Explain a Proof-of-Patch certificate in plain English",
+    )
+    explain_parser.add_argument(
+        "certificate",
+        help="Path to Proof-of-Patch certificate JSON file",
+    )
+    explain_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output structured certificate summary as JSON",
+    )
+
     verify_attest_parser = subparsers.add_parser(
         "verify-attestation",
         help="Validate cryptographic signature of an in-toto DSSE attestation envelope",
@@ -731,6 +745,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"  Private key: {priv_path}\n"
             f"  Public key:  {pub_path}\n"
         )
+        return ExitCode.ACCEPTED
+
+    if args.command == "explain":
+        cert_path = pathlib.Path(args.certificate)
+        if not cert_path.is_file():
+            sys.stderr.write(f"patchproof: error: certificate file not found: {args.certificate}\n")
+            return ExitCode.CLI_ERROR
+        try:
+            cert_data = json.loads(cert_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as err:
+            sys.stderr.write(f"patchproof: error: invalid certificate JSON: {err}\n")
+            return ExitCode.CLI_ERROR
+        if not isinstance(cert_data, dict):
+            sys.stderr.write("patchproof: error: certificate JSON must be an object\n")
+            return ExitCode.CLI_ERROR
+        if args.json:
+            sys.stdout.write(json.dumps(cert_data, indent=2) + "\n")
+        else:
+            from patchproof.reporting.certificate import explain_certificate
+
+            sys.stdout.write(explain_certificate(cert_data) + "\n")
         return ExitCode.ACCEPTED
 
     if args.command == "verify-cert":

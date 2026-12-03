@@ -228,3 +228,57 @@ def export_certificate(cert: ProofCertificate, output_path: pathlib.Path) -> Non
     """Write ProofCertificate to disk in pretty-printed JSON format."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(cert.to_dict(), indent=2) + "\n", encoding="utf-8")
+
+
+def explain_certificate(cert_data: dict[str, Any]) -> str:
+    """Render a plain-English explanation of a Proof-of-Patch certificate."""
+    verdict = str(cert_data.get("verdict", "unknown"))
+    verdict_desc = {
+        "accepted": "ACCEPTED — patch passed verification without regressions or tampering.",
+        "rejected": "REJECTED — patch introduced regressions or failed setup.",
+        "suspicious": "SUSPICIOUS — test tampering or unresolved pre-existing failures detected.",
+        "inconclusive": "INCONCLUSIVE — insufficient test signal to verify patch safety.",
+        "infrastructure_failure": (
+            "INFRASTRUCTURE FAILURE — sandbox execution timed out or errored."
+        ),
+    }.get(verdict.lower(), f"{verdict.upper()} — unrecognized verdict.")
+
+    total_tests = cert_data.get("total_tests", 0)
+    passed_tests = cert_data.get("passed_tests", 0)
+    regressions = cert_data.get("introduced_regressions", 0)
+    isolated = bool(cert_data.get("sandbox_isolated", False))
+    anti_cheat = bool(cert_data.get("anti_cheat_passed", True))
+    algo = str(cert_data.get("algorithm", "HMAC-SHA256"))
+    signer = cert_data.get("signer_identity") or "unsigned/default"
+    sig = str(cert_data.get("signature", ""))
+    sig_preview = f"{sig[:16]}..." if len(sig) > 16 else sig
+    sandbox_label = "Isolated (--network none, UID 10001)" if isolated else "Not isolated"
+    anticheat_label = (
+        "Passed (no test tampering)" if anti_cheat else "FAILED (tampering detected)"
+    )
+
+    lines = [
+        "=== Proof-of-Patch Certificate Explanation ===",
+        f"Verdict:         {verdict_desc}",
+        f"Schema Version:  {cert_data.get('version', 'unknown')}",
+        f"Created At:      {cert_data.get('created_at_iso', 'unknown')}",
+        f"Base Commit:     {cert_data.get('base_commit') or 'none'}",
+        f"Patch SHA-256:   {cert_data.get('patch_sha256', 'unknown')}",
+        (
+            f"Tests:           {passed_tests}/{total_tests} passed "
+            f"({regressions} introduced regressions)"
+        ),
+        f"Sandbox:         {sandbox_label}",
+        f"Anti-Cheat:      {anticheat_label}",
+    ]
+
+    base_asserts = cert_data.get("assertion_baseline_count")
+    patch_asserts = cert_data.get("assertion_patched_count")
+    if base_asserts is not None or patch_asserts is not None:
+        lines.append(f"Assertions:      baseline={base_asserts}, patched={patch_asserts}")
+
+    lines.extend([
+        f"Attestation:     {algo} (signer: {signer})",
+        f"Signature:       {sig_preview}",
+    ])
+    return "\n".join(lines)

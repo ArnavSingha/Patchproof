@@ -1091,4 +1091,51 @@ def test_cli_mutate_command(tmp_path: pathlib.Path, capsys: pytest.CaptureFixtur
     assert any(">" in m["desc"] or "and" in m["desc"] or "+" in m["desc"] for m in mutants)
 
 
+def test_main_explain_certificate_plain_and_json(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cert_file = tmp_path / "patchproof.cert.json"
+    cert_payload = {
+        "version": "1.0",
+        "patch_sha256": "abc123def456",
+        "base_commit": "deadbeef",
+        "verdict": "accepted",
+        "total_tests": 10,
+        "passed_tests": 10,
+        "introduced_regressions": 0,
+        "sandbox_isolated": True,
+        "anti_cheat_passed": True,
+        "algorithm": "Ed25519",
+        "signer_identity": "github.com/org/repo/ci",
+        "created_at_iso": "2026-12-03T12:00:00Z",
+        "signature": "sig1234567890abcdef",
+        "assertion_baseline_count": 20,
+        "assertion_patched_count": 22,
+    }
+    cert_file.write_text(json.dumps(cert_payload), encoding="utf-8")
+
+    ret = main(["explain", str(cert_file)])
+    assert ret == ExitCode.ACCEPTED
+    out = capsys.readouterr().out
+    assert "ACCEPTED" in out
+    assert "10/10 passed" in out
+    assert "Ed25519" in out
+    assert "baseline=20, patched=22" in out
+
+    ret_json = main(["explain", str(cert_file), "--json"])
+    assert ret_json == ExitCode.ACCEPTED
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["verdict"] == "accepted"
+
+
+def test_main_explain_missing_file_returns_cli_error(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ret = main(["explain", str(tmp_path / "missing.cert.json")])
+    assert ret == ExitCode.CLI_ERROR
+    assert "certificate file not found" in capsys.readouterr().err
+
+
 
