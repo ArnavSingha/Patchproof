@@ -295,6 +295,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Automatically attempt remediation for repairable environment issues",
     )
+    doctor_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview diagnostics without running automatic remediation",
+    )
 
     install_hooks_parser = subparsers.add_parser(
         "install-hooks",
@@ -326,6 +331,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--force",
         action="store_true",
         help="Overwrite existing configuration files if they exist",
+    )
+    init_agent_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview agent initialization without writing files",
     )
 
     subparsers.add_parser(
@@ -464,6 +474,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--image",
         default=None,
         help="Custom Docker runner image (required for non-Python projects in v0.3.0)",
+    )
+    heal_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate inputs and preview self-healing plan without running containers",
     )
 
     factory_parser = subparsers.add_parser(
@@ -676,11 +691,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "doctor":
         doctor = SystemDoctor(timeout_seconds=args.timeout)
         if getattr(args, "fix", False):
-            sys.stdout.write("patchproof: attempting automatic remediation...\n")
-            fix_actions = doctor.auto_remediate(image_tag=args.image)
-            for act in fix_actions:
-                sys.stdout.write(f"  * {act}\n")
-            sys.stdout.write("\n")
+            if getattr(args, "dry_run", False):
+                sys.stdout.write(
+                    "patchproof: [dry-run] skipping automatic remediation (--fix)\n"
+                )
+            else:
+                sys.stdout.write("patchproof: attempting automatic remediation...\n")
+                fix_actions = doctor.auto_remediate(image_tag=args.image)
+                for act in fix_actions:
+                    sys.stdout.write(f"  * {act}\n")
+                sys.stdout.write("\n")
         results = doctor.run_all_checks(image_tag=args.image)
         sys.stdout.write(doctor.format_report(results, json_output=args.json) + "\n")
         return ExitCode.ACCEPTED if all(r.passed for r in results) else ExitCode.REJECTED
@@ -705,6 +725,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not target_repo.is_dir():
             sys.stderr.write(f"patchproof: error: target directory not found: {args.repo}\n")
             return ExitCode.CLI_ERROR
+
+        if getattr(args, "dry_run", False):
+            sys.stdout.write(
+                f"patchproof: [dry-run] would initialize '{args.agent}' agent config "
+                f"in {target_repo} (force={args.force})\n"
+            )
+            return ExitCode.ACCEPTED
 
         created_files: list[pathlib.Path] = []
         if args.agent == "aider":
@@ -932,6 +959,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "(no default container image is bundled in v0.3.0)\n"
             )
             return ExitCode.CLI_ERROR
+
+        if getattr(args, "dry_run", False):
+            sys.stdout.write(
+                f"patchproof: [dry-run] would run self-healing loop "
+                f"(max_iterations={args.max_iterations}, image={resolved_image}, "
+                f"patch_bytes={len(heal_patch_content)})\n"
+            )
+            return ExitCode.ACCEPTED
 
         cfg = ContainerConfig(
             host_repo_path=str(target_repo),

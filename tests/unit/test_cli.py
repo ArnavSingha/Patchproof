@@ -1138,4 +1138,46 @@ def test_main_explain_missing_file_returns_cli_error(
     assert "certificate file not found" in capsys.readouterr().err
 
 
+@patch("patchproof.cli.SystemDoctor")
+def test_main_doctor_fix_dry_run_skips_remediation(
+    mock_doctor_cls: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mock_doctor = MagicMock()
+    mock_doctor.run_all_checks.return_value = []
+    mock_doctor.format_report.return_value = "OK"
+    mock_doctor_cls.return_value = mock_doctor
+
+    ret = main(["doctor", "--fix", "--dry-run"])
+    assert ret == ExitCode.ACCEPTED
+    mock_doctor.auto_remediate.assert_not_called()
+    assert "[dry-run] skipping automatic remediation" in capsys.readouterr().out
+
+
+def test_main_init_agent_dry_run_does_not_write_files(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ret = main(["init-agent", "cursor", "--repo", str(tmp_path), "--dry-run"])
+    assert ret == ExitCode.ACCEPTED
+    assert list(tmp_path.iterdir()) == []
+    assert "[dry-run] would initialize 'cursor'" in capsys.readouterr().out
+
+
+@patch("patchproof.cli.AutonomousHealer")
+def test_main_heal_dry_run_skips_container_execution(
+    mock_healer_cls: MagicMock,
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    patch_file = tmp_path / "fix.patch"
+    patch_file.write_text("--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+
+    ret = main(["heal", str(patch_file), "--repo", str(tmp_path), "--dry-run"])
+    assert ret == ExitCode.ACCEPTED
+    mock_healer_cls.assert_not_called()
+    assert "[dry-run] would run self-healing loop" in capsys.readouterr().out
+
+
 
