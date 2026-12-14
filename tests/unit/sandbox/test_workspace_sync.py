@@ -56,11 +56,11 @@ class TestWorkspaceSynchronization:
         assert "-w" in cmd
         assert cmd[cmd.index("-w") + 1] == "/workspace"
 
-        # Git mask must protect /workspace/.git
+        # Staging dirs exclude .git; omit tmpfs mount so runc doesn't mkdir on read-only /workspace
         git_mask = [
             arg for arg in cmd if "type=tmpfs" in arg and "destination=/workspace/.git" in arg
         ]
-        assert len(git_mask) == 1
+        assert git_mask == []
 
     def test_non_staging_directory_mounted_read_only(self, tmp_path: pathlib.Path) -> None:
         """Verify any host path without patchproof-staging- prefix is mounted readonly."""
@@ -99,7 +99,35 @@ class TestWorkspaceSynchronization:
             assert len(workspace_mount) == 1
             # Staging mount must be read-only; pytest caches go to /tmp tmpfs
             assert "readonly=true" in workspace_mount[0]
+            # Staging dirs exclude .git; avoid tmpfs mount point creation on read-only /workspace
+            git_mask_mounts = [
+                arg for arg in cmd if "type=tmpfs" in arg and "destination=/workspace/.git" in arg
+            ]
+            assert git_mask_mounts == []
         finally:
+            staging_dir.rmdir()
+
+    def test_staging_directory_with_git_still_masks_git(self, tmp_path: pathlib.Path) -> None:
+        """Verify staging dir containing .git still enforces /workspace/.git tmpfs masking."""
+        temp_root = pathlib.Path(tempfile.gettempdir())
+        staging_dir = temp_root / "patchproof-staging-with-git-test"
+        staging_dir.mkdir(exist_ok=True)
+        (staging_dir / ".git").mkdir(exist_ok=True)
+
+        try:
+            config = ContainerConfig(
+                host_repo_path=str(staging_dir),
+                container_workspace_path="/workspace",
+            )
+            builder = DockerCommandBuilder(config)
+            cmd = builder.build()
+
+            git_mask_mounts = [
+                arg for arg in cmd if "type=tmpfs" in arg and "destination=/workspace/.git" in arg
+            ]
+            assert len(git_mask_mounts) == 1
+        finally:
+            (staging_dir / ".git").rmdir()
             staging_dir.rmdir()
 
     @patch.object(ContainerRunner, "run")

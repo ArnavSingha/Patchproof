@@ -123,18 +123,7 @@ class DockerCommandBuilder:
         sanitized_env = self.sanitizer.sanitize(self.config.environment)
 
         workspace = self.config.container_workspace_path
-
-        # Check if canonical_host_path is an ephemeral staging directory
-        is_staging = False
-        try:
-            resolved_host = pathlib.Path(canonical_host_path).resolve()
-            temp_root = pathlib.Path(tempfile.gettempdir()).resolve()
-            is_staging = resolved_host.is_relative_to(temp_root) and resolved_host.name.startswith(
-                "patchproof-staging-"
-            )
-        except (ValueError, OSError):
-            is_staging = False
-
+        is_staging = self._is_staging_path(canonical_host_path)
         bind_readonly = ",readonly=true"
 
         cmd: list[str] = [
@@ -159,6 +148,9 @@ class DockerCommandBuilder:
             network_arg = NetworkMode.NONE.value
 
         git_host_path = pathlib.Path(canonical_host_path) / ".git"
+        needs_git_mask = self.config.security.mask_git_dir and (
+            not is_staging or git_host_path.exists()
+        )
         if self.config.security.mask_git_dir:
             if not is_staging:
                 if git_host_path.is_file():
@@ -198,7 +190,7 @@ class DockerCommandBuilder:
             ]
         )
 
-        if self.config.security.mask_git_dir:
+        if needs_git_mask:
             cmd.extend(
                 [
                     "--mount",
@@ -234,6 +226,18 @@ class DockerCommandBuilder:
 
         self.verify_command_security(cmd)
         return cmd
+
+    @staticmethod
+    def _is_staging_path(canonical_host_path: str) -> bool:
+        """Return True if canonical_host_path is an ephemeral PatchProof staging directory."""
+        try:
+            resolved_host = pathlib.Path(canonical_host_path).resolve()
+            temp_root = pathlib.Path(tempfile.gettempdir()).resolve()
+            return resolved_host.is_relative_to(temp_root) and resolved_host.name.startswith(
+                "patchproof-staging-"
+            )
+        except (ValueError, OSError):
+            return False
 
     def verify_command_security(self, cmd: list[str]) -> bool:
         """Verify that all required security flags are present in the argument vector."""
@@ -280,7 +284,13 @@ class DockerCommandBuilder:
         if sec_idx + 1 >= len(cmd) or cmd[sec_idx + 1] != "no-new-privileges":
             raise SandboxSecurityError("Missing 'no-new-privileges' security option")
 
-        if self.config.security.mask_git_dir:
+        canonical_host_path = self.canonicalize_host_path(self.config.host_repo_path)
+        is_staging = self._is_staging_path(canonical_host_path)
+        git_host_path = pathlib.Path(canonical_host_path) / ".git"
+        needs_git_mask = self.config.security.mask_git_dir and (
+            not is_staging or git_host_path.exists()
+        )
+        if needs_git_mask:
             if not any("/.git" in arg and "type=tmpfs" in arg for arg in cmd):
                 raise SandboxSecurityError("Missing git credential mask tmpfs mount")
 
