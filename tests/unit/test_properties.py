@@ -28,7 +28,7 @@ _PUB_PEM = _PRIV_KEY.public_key().public_bytes(
 
 
 @given(raw_text=st.text(max_size=500))
-@settings(max_examples=100)
+@settings(max_examples=100, derandomize=True)
 def test_parse_patch_never_crashes_on_arbitrary_text(raw_text: str) -> None:
     """parse_patch must either return a CanonicalPatch or raise InvalidPatchFormatError."""
     try:
@@ -39,7 +39,7 @@ def test_parse_patch_never_crashes_on_arbitrary_text(raw_text: str) -> None:
 
 
 @given(raw_spec=st.text(max_size=200))
-@settings(max_examples=100)
+@settings(max_examples=100, derandomize=True)
 def test_validate_pep508_requirement_never_crashes(raw_spec: str) -> None:
     """validate_pep508_requirement must only return a clean string or raise SandboxSecurityError."""
     try:
@@ -52,7 +52,7 @@ def test_validate_pep508_requirement_never_crashes(raw_spec: str) -> None:
 
 
 @given(payload=st.binary(min_size=1, max_size=512))
-@settings(max_examples=50)
+@settings(max_examples=50, derandomize=True)
 def test_ed25519_sign_verify_roundtrip_and_tamper_detection(payload: bytes) -> None:
     """Valid Ed25519 signatures verify, and any 1-byte payload mutation is rejected."""
     sig = sign_payload_ed25519(payload, _PRIV_PEM)
@@ -63,7 +63,7 @@ def test_ed25519_sign_verify_roundtrip_and_tamper_detection(payload: bytes) -> N
 
 
 @given(orig=st.text(max_size=250), patched=st.text(max_size=250))
-@settings(max_examples=50)
+@settings(max_examples=50, derandomize=True)
 def test_ast_audit_single_test_delta_never_crashes(orig: str, patched: str) -> None:
     """AST test-delta auditor must handle arbitrary text without unhandled exceptions."""
     delta = FileDelta(path="tests/test_prop.py", change_type=ChangeType.MODIFY, hunks=())
@@ -78,7 +78,7 @@ def test_ast_audit_single_test_delta_never_crashes(orig: str, patched: str) -> N
     key=st.text(min_size=1, max_size=20),
     val=st.one_of(st.integers(), st.booleans(), st.text(max_size=40)),
 )
-@settings(max_examples=50)
+@settings(max_examples=50, derandomize=True)
 def test_dsse_envelope_sign_verify_roundtrip_and_tamper(
     key: str, val: int | bool | str
 ) -> None:

@@ -17,7 +17,11 @@ from patchproof import __version__
 from patchproof.core.git_provider import get_head_diff, get_uncommitted_diff
 from patchproof.core.healer import AutonomousHealer
 from patchproof.core.normalizer import parse_patch
-from patchproof.core.slicer import slice_test_suite
+from patchproof.core.verification_service import (
+    VerificationConfigurationError,
+    VerificationRequest,
+    VerificationService,
+)
 from patchproof.exceptions import (
     GitRepositoryError,
     NoChangesDetectedError,
@@ -255,38 +259,23 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
 
     patch_content = arguments.get("patch", "")
     repo = arguments.get("repo", ".")
-    image = arguments.get("image", DEFAULT_RUNNER_TAG)
+    image = arguments.get("image")
     test_cmd_str = arguments.get("test_command")
     slice_tests = bool(arguments.get("slice", False))
     disambiguate_flakes = bool(arguments.get("disambiguate_flakes", False))
     baseline_ref = str(arguments.get("_baseline_ref", "HEAD"))
+    raw_cov_tol = arguments.get("coverage_tolerance")
+    auto_deps = bool(arguments.get("auto_deps", False))
 
     try:
         repo_path = _validate_mcp_repo_path(str(repo))
         timeout = _validate_mcp_timeout(arguments.get("timeout", 15.0))
+        coverage_tolerance = float(raw_cov_tol) if raw_cov_tol is not None else None
     except ValueError as err:
         return {
             "isError": True,
             "content": [{"type": "text", "text": f"Invalid argument: {err}"}],
         }
-
-    entrypoint_cmd: tuple[str, ...] = ("pytest", "-q")
-    if test_cmd_str:
-        try:
-            entrypoint_cmd = parse_test_command(test_cmd_str)
-        except SandboxSecurityError as err:
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"Invalid test command: {err}"}],
-            }
-    elif slice_tests:
-        try:
-            can_p = parse_patch(patch_content)
-            slice_res = slice_test_suite(repo_path, can_p)
-            if not slice_res.is_full_suite_fallback and slice_res.selected_test_paths:
-                entrypoint_cmd = ("pytest", "-q", *slice_res.selected_test_paths)
-        except Exception:
-            pass
 
     if not repo_path.is_dir():
         return {
@@ -294,35 +283,34 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
             "content": [{"type": "text", "text": f"Repository directory not found: {repo}"}],
         }
 
+    service = VerificationService(runner=ComparativeRunner())
+    request = VerificationRequest(
+        repo_path=repo_path,
+        patch_content=patch_content,
+        image=str(image) if image is not None else None,
+        test_command=str(test_cmd_str) if test_cmd_str is not None else None,
+        timeout_seconds=timeout,
+        slice_tests=slice_tests,
+        disambiguate_flakes=disambiguate_flakes,
+        allow_test_edits=False,
+        baseline_ref=baseline_ref,
+        coverage_tolerance=coverage_tolerance,
+        auto_deps=auto_deps,
+    )
     try:
-        config = ContainerConfig(
-            host_repo_path=str(repo_path),
-            image=image,
-            resources=ResourceLimits(timeout_seconds=timeout),
-            entrypoint_command=entrypoint_cmd,
-        )
-    except Exception as err:
-        return {
-            "isError": True,
-            "content": [{"type": "text", "text": f"Configuration error: {err}"}],
-        }
-
-    runner = ComparativeRunner()
-    try:
-        res = runner.run(
-            config,
-            patch_content,
-            disambiguate_flakes=disambiguate_flakes,
-            allow_test_edits=False,
-            baseline_ref=baseline_ref,
-        )
+        outcome = service.verify(request)
         return {
             "content": [
                 {
                     "type": "text",
-                    "text": _format_result_json(res, patch_content=patch_content),
+                    "text": _format_result_json(outcome.result, patch_content=patch_content),
                 }
             ],
+        }
+    except VerificationConfigurationError as err:
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Invalid argument: {err}"}],
         }
     except Exception as err:
         return {
