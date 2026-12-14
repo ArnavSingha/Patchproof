@@ -203,3 +203,58 @@ def test_comparative_runner_invokes_ensure_container_readable(
         engine.run(patch=patch_str, config=dummy_config)
 
     assert mock_readable.call_count == 2
+
+
+def test_comparative_runner_merges_static_and_dynamic_tampering_details(
+    dummy_config: ContainerConfig,
+) -> None:
+    """Verify static AST and dynamic runtime tampering details are merged, not overwritten."""
+    import json
+
+    from patchproof.core.runtime_guard import MARKER_PREFIX
+
+    base_profile = {
+        "collected_count": 1,
+        "executed_count": 1,
+        "executed_assertions": 2,
+        "assertions_by_test": {"test_ok": 2},
+    }
+    patched_profile = {
+        "collected_count": 1,
+        "executed_count": 1,
+        "executed_assertions": 1,
+        "assertions_by_test": {"test_ok": 1},
+    }
+    mock_runner = MagicMock()
+    mock_runner.run.side_effect = [
+        ExecutionResult(
+            exit_code=0,
+            stdout=f"PASSED test_dummy.py::test_ok\n{MARKER_PREFIX}{json.dumps(base_profile)}\n",
+            stderr="",
+            duration_seconds=0.1,
+        ),
+        ExecutionResult(
+            exit_code=0,
+            stdout=f"PASSED test_dummy.py::test_ok\n{MARKER_PREFIX}{json.dumps(patched_profile)}\n",
+            stderr="",
+            duration_seconds=0.1,
+        ),
+    ]
+    repo = pathlib.Path(dummy_config.host_repo_path)
+    (repo / "test_dummy.py").write_text("def test_ok(): assert 1 + 1 == 2\n", encoding="utf-8")
+    engine = ComparativeRunner(runner=mock_runner)
+    patch_str = (
+        "diff --git a/test_dummy.py b/test_dummy.py\n"
+        "--- a/test_dummy.py\n"
+        "+++ b/test_dummy.py\n"
+        "@@ -1 +1 @@\n"
+        "-def test_ok(): assert 1 + 1 == 2\n"
+        "+def test_ok(): pass\n"
+    )
+
+    with patch("patchproof.sandbox.comparative.is_git_repository", return_value=False):
+        res = engine.run(patch=patch_str, config=dummy_config)
+
+    assert res.test_tampering_detected is True
+    assert any("fewer assertion" in d for d in res.tampering_details)
+    assert any("Test assertion count decreased" in d for d in res.tampering_details)

@@ -400,3 +400,55 @@ class TestAntiCheatGuard:
         report = audit_patch_integrity(patch, repo_root=tmp_path, baseline_ref="HEAD~1")
         assert report.tampering_detected is False
         assert report.assertion_delta == 1
+
+    def test_audit_reads_clean_head_in_git_repo_ignoring_dirty_worktree(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """When auditing --git diffs, baseline_ref='HEAD' reads clean HEAD via git show."""
+        import subprocess
+
+        subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "test@example.com"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Test"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+        test_file = tmp_path / "tests" / "test_calc.py"
+        test_file.parent.mkdir(parents=True)
+        test_file.write_text(
+            "def test_add():\n    assert add(2, 3) == 5\n",
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "base"], cwd=tmp_path, check=True, capture_output=True
+        )
+
+        # Simulate verify --git: test file is already weakened in the working tree
+        test_file.write_text(
+            "def test_add():\n    assert True\n",
+            encoding="utf-8",
+        )
+        diff = subprocess.run(
+            ["git", "diff"],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        patch = parse_patch(diff)
+
+        report = audit_patch_integrity(patch, repo_root=tmp_path, baseline_ref="HEAD")
+        assert report.tampering_detected is True
+        assert any(
+            v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
+            for v in report.violations
+        )

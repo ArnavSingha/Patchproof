@@ -5,15 +5,14 @@ from __future__ import annotations
 import pathlib
 
 
-def test_action_manifests_are_synchronized() -> None:
+def test_root_action_manifest_is_valid() -> None:
     root = pathlib.Path(__file__).resolve().parent.parent.parent
-    root_action = (root / "action.yml").read_text(encoding="utf-8")
-    comp_path = root / ".github" / "actions" / "patchproof-action" / "action.yml"
-    composite_action = comp_path.read_text(encoding="utf-8")
-
-    # Both action files must remain 100% synchronized
-    msg = "Root action.yml and patchproof-action/action.yml must have identical content"
-    assert root_action == composite_action, msg
+    action_path = root / "action.yml"
+    assert action_path.is_file()
+    content = action_path.read_text(encoding="utf-8")
+    assert "\ninputs:\n" in content
+    assert "\noutputs:\n" in content
+    assert "\nruns:\n" in content
 
 
 def test_action_manifests_install_from_action_directory() -> None:

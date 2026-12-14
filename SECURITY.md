@@ -24,4 +24,4 @@ PatchProof provides isolated container execution for untrusted patches using Doc
 - Read-only filesystem mounts where appropriate
 - Dropped privileges and resource caps
 
-Please note that running untrusted patches without container isolation (`--no-sandbox` mode) executes code with host privileges. Always use containerized sandboxing when evaluating untrusted AI patches.
+PatchProof always executes untrusted code inside isolated Docker containers (`--network none`, unprivileged UID `10001`). Always verify untrusted AI patches via containerized sandboxing.

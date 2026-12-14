@@ -519,10 +519,18 @@ class ComparativeRunner:
                     f"Test tampering detected ({anti_cheat_report.summary}); "
                     f"raw test verdict: {initial_result.verdict.value}"
                 )
+                merged_details = tuple(
+                    dict.fromkeys(
+                        (
+                            *initial_result.tampering_details,
+                            *(v.details for v in anti_cheat_report.violations),
+                        )
+                    )
+                )
                 return initial_result.model_copy(
                     update={
                         "test_tampering_detected": True,
-                        "tampering_details": tuple(v.details for v in anti_cheat_report.violations),
+                        "tampering_details": merged_details,
                         "verdict": tamper_verdict,
                         "summary": tamper_summary,
                     }

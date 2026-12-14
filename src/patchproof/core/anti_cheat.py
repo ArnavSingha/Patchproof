@@ -14,6 +14,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 
 from patchproof.core.applier import apply_patch
+from patchproof.core.git_provider import is_git_repository
 from patchproof.models.patch import CanonicalPatch, ChangeType, FileDelta
 
 TEST_DIR_PARTS = {"test", "tests", "__tests__"}
@@ -392,8 +393,12 @@ def _read_baseline_test_text(
     rel_path: str,
     baseline_ref: str | None,
 ) -> str | None:
-    """Read baseline test file text from git ref when specified, else from disk."""
-    if baseline_ref is not None and baseline_ref != "HEAD" and not baseline_ref.startswith("-"):
+    """Read baseline test file text from git ref when in a Git repo, else from disk."""
+    if (
+        baseline_ref is not None
+        and not baseline_ref.startswith("-")
+        and is_git_repository(root_path)
+    ):
         try:
             res = subprocess.run(
                 ["git", "show", f"{baseline_ref}:{rel_path}"],
@@ -406,11 +411,21 @@ def _read_baseline_test_text(
                 close_fds=True,
                 timeout=10,
             )
+            if res.returncode == 0:
+                return res.stdout
+            ref_check = subprocess.run(
+                ["git", "rev-parse", "--verify", baseline_ref],
+                cwd=str(root_path),
+                capture_output=True,
+                text=True,
+                shell=False,
+                close_fds=True,
+                timeout=5,
+            )
+            if ref_check.returncode == 0:
+                return None
         except (subprocess.SubprocessError, OSError):
             return None
-        if res.returncode == 0:
-            return res.stdout
-        return None
 
     target_file = root_path / rel_path
     if not target_file.is_file():
