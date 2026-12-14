@@ -1208,4 +1208,55 @@ def test_main_verify_sbfl_algorithm_passed_to_json_report(
     assert payload["ai_feedback"]["sbfl_algorithm"] == "tarantula"
 
 
+@patch("patchproof.cli.ComparativeRunner")
+def test_main_verify_coverage_tolerance_forwarded_and_reported(
+    mock_runner_cls: MagicMock,
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    patch_file = tmp_path / "valid.patch"
+    patch_file.write_text("--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED).model_copy(
+        update={
+            "baseline_coverage_percent": 90.0,
+            "patched_coverage_percent": 89.5,
+            "coverage_delta": -0.5,
+            "coverage_regression_detected": False,
+        }
+    )
+    mock_runner_cls.return_value = mock_runner
+
+    ret = main(
+        [
+            "verify",
+            str(patch_file),
+            "--no-auto-deps",
+            "--json",
+            "--coverage-tolerance",
+            "2.0",
+        ]
+    )
+    assert ret == ExitCode.ACCEPTED
+    assert mock_runner.run.call_args.kwargs.get("coverage_tolerance") == 2.0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["metrics"]["baseline_coverage_percent"] == 90.0
+    assert payload["metrics"]["patched_coverage_percent"] == 89.5
+    assert payload["metrics"]["coverage_delta"] == -0.5
+    assert payload["metrics"]["coverage_regression_detected"] is False
+
+
+def test_main_verify_negative_coverage_tolerance_rejected(
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    patch_file = tmp_path / "valid.patch"
+    patch_file.write_text("--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+
+    ret = main(["verify", str(patch_file), "--no-auto-deps", "--coverage-tolerance", "-1.0"])
+    assert ret == ExitCode.CLI_ERROR
+    assert "coverage tolerance must be >= 0.0" in capsys.readouterr().err
+
+
 

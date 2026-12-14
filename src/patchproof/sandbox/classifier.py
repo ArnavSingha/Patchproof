@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from patchproof.core.coverage_gate import evaluate_coverage_regression
 from patchproof.core.runtime_guard import (
     extract_runtime_profile,
     reconcile_runtime_profiles,
@@ -25,6 +26,7 @@ class RegressionClassifier:
         self,
         baseline_result: ExecutionResult,
         patched_result: ExecutionResult,
+        coverage_tolerance: float | None = None,
     ) -> ComparativeExecutionResult:
         """Compare baseline and patched test results to produce an immutable comparative report."""
         base_report = baseline_result.test_report
@@ -140,10 +142,27 @@ class RegressionClassifier:
                 )
             )
 
-        # 4. Dynamic runtime profile reconciliation
+        # 4. Dynamic runtime profile reconciliation & coverage regression gating
         base_profile = extract_runtime_profile(baseline_result.stdout)
         patch_profile = extract_runtime_profile(patched_result.stdout)
         dynamic_tampered, dynamic_reason = reconcile_runtime_profiles(base_profile, patch_profile)
+
+        base_cov = base_profile.coverage_percent if base_profile else None
+        patch_cov = patch_profile.coverage_percent if patch_profile else None
+        cov_delta = (
+            round(patch_cov - base_cov, 2)
+            if (base_cov is not None and patch_cov is not None)
+            else None
+        )
+        cov_regression = False
+        cov_reason: str | None = None
+        if coverage_tolerance is not None:
+            cov_gate = evaluate_coverage_regression(
+                base_cov, patch_cov, tolerance=coverage_tolerance
+            )
+            if not cov_gate.passed:
+                cov_regression = True
+                cov_reason = cov_gate.reason
 
         # 5. Formulate empirical verdict
         if introduced_regressions > 0:
@@ -181,11 +200,15 @@ class RegressionClassifier:
             verdict = PatchVerdict.INCONCLUSIVE
             summary = "No tests passed in patched execution; patch cannot be verified as ACCEPTED"
         else:
-            verdict = PatchVerdict.ACCEPTED
-            summary = (
-                f"Patch verified clean: {len(comparisons)} test(s) preserved, "
-                f"{resolved_defects} defect(s) resolved, 0 regressions"
-            )
+            if cov_regression and cov_reason:
+                verdict = PatchVerdict.REJECTED
+                summary = f"Patch rejected: {cov_reason}"
+            else:
+                verdict = PatchVerdict.ACCEPTED
+                summary = (
+                    f"Patch verified clean: {len(comparisons)} test(s) preserved, "
+                    f"{resolved_defects} defect(s) resolved, 0 regressions"
+                )
 
         return ComparativeExecutionResult(
             baseline_result=baseline_result,
@@ -200,6 +223,10 @@ class RegressionClassifier:
             test_tampering_detected=dynamic_tampered,
             tampering_details=(dynamic_reason,) if dynamic_reason else (),
             collection_failure_occurred=False,
+            baseline_coverage_percent=base_cov,
+            patched_coverage_percent=patch_cov,
+            coverage_delta=cov_delta,
+            coverage_regression_detected=cov_regression,
             summary=summary,
         )
 

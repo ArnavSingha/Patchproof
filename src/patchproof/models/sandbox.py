@@ -385,6 +385,10 @@ class ComparativeExecutionResult(BaseModel):
     test_tampering_detected: bool = Field(default=False)
     tampering_details: tuple[str, ...] = Field(default=())
     collection_failure_occurred: bool = Field(default=False)
+    baseline_coverage_percent: float | None = Field(default=None)
+    patched_coverage_percent: float | None = Field(default=None)
+    coverage_delta: float | None = Field(default=None)
+    coverage_regression_detected: bool = Field(default=False)
     summary: str = Field(default="")
 
     @model_validator(mode="after")

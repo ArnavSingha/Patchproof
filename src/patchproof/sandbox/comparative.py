@@ -190,6 +190,7 @@ class ComparativeRunner:
         disambiguate_flakes: bool = False,
         allow_test_edits: bool = False,
         baseline_ref: str = "HEAD",
+        coverage_tolerance: float | None = None,
     ) -> ComparativeExecutionResult:
         """Execute baseline and patched container runs, isolating workspaces and verifying.
 
@@ -446,7 +447,11 @@ class ComparativeRunner:
             patched_result = patched_raw.model_copy(update={"test_report": patch_report})
 
             # Step 6: Reconcile and classify results
-            initial_result = self.classifier.classify(baseline_result, patched_result)
+            initial_result = self.classifier.classify(
+                baseline_result,
+                patched_result,
+                coverage_tolerance=coverage_tolerance,
+            )
 
             # Step 7: Flakiness Disambiguation for introduced regressions
             if disambiguate_flakes and initial_result.introduced_regressions_count > 0:

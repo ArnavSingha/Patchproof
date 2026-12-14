@@ -30,6 +30,12 @@ class RuntimeProfile(BaseModel):
     assertions_by_test: dict[str, int] = Field(
         default_factory=dict, description="Mapping of test nodeid to executed assertion count"
     )
+    coverage_percent: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Line coverage percentage across workspace source files",
+    )
 
 
 def generate_runtime_guard_plugin() -> str:
@@ -40,8 +46,10 @@ Collects empirical assertion counts and execution metrics during test execution.
 """
 from __future__ import annotations
 
+import ast
 import json
 import linecache
+import os
 import pathlib
 import sys
 
@@ -53,11 +61,13 @@ class RuntimeAssertionTracker:
         self.by_test: dict[str, int] = {{}}
         self.current_test: str | None = None
         self.current_file: str | None = None
+        self.workspace_root: str = os.path.abspath(os.getcwd())
+        self.covered_lines: dict[str, set[int]] = {{}}
 
     def trace(self, frame, event, arg):
         if event == "line":
             filename = frame.f_code.co_filename
-            # Restrict tracing to the active test module to exclude pytest/stdlib internals
+            # Restrict assertion tracing to the active test module
             is_target = self.current_file and (
                 filename == self.current_file or filename.endswith(self.current_file)
             )
@@ -67,6 +77,17 @@ class RuntimeAssertionTracker:
                     self.assertions += 1
                     if self.current_test:
                         self.by_test[self.current_test] = self.by_test.get(self.current_test, 0) + 1
+            elif filename.endswith(".py"):
+                abs_f = os.path.abspath(filename)
+                if abs_f.startswith(self.workspace_root):
+                    rel = os.path.relpath(abs_f, self.workspace_root).replace("\\\\", "/")
+                    parts = rel.split("/")
+                    if (
+                        "tests" not in parts
+                        and "test" not in parts
+                        and not rel.endswith("patchproof_runtime_guard.py")
+                    ):
+                        self.covered_lines.setdefault(abs_f, set()).add(frame.f_lineno)
         return self.trace
 
 tracker = RuntimeAssertionTracker()
@@ -80,14 +101,38 @@ def pytest_runtest_call(item) -> None:
 def pytest_runtest_teardown(item, nextitem) -> None:
     sys.settrace(None)
 
+def _compute_workspace_coverage(covered_lines: dict[str, set[int]]) -> float | None:
+    if not covered_lines:
+        return None
+    total_stmts = 0
+    total_hit = 0
+    for fpath, hits in covered_lines.items():
+        try:
+            src = pathlib.Path(fpath).read_text(encoding="utf-8")
+            tree = ast.parse(src, filename=fpath)
+        except (OSError, SyntaxError):
+            continue
+        stmt_lines = {{
+            node.lineno for node in ast.walk(tree)
+            if isinstance(node, ast.stmt) and hasattr(node, "lineno")
+        }}
+        if stmt_lines:
+            total_stmts += len(stmt_lines)
+            total_hit += len(stmt_lines & hits)
+    if total_stmts == 0:
+        return None
+    return round(100.0 * total_hit / total_stmts, 2)
+
 def pytest_sessionfinish(session, exitstatus) -> None:
     collected = len(session.items)
     executed = getattr(session, "testscount", collected)
+    coverage_pct = _compute_workspace_coverage(tracker.covered_lines)
     data = {{
         "collected_count": collected,
         "executed_count": executed,
         "executed_assertions": tracker.assertions,
         "assertions_by_test": tracker.by_test,
+        "coverage_percent": coverage_pct,
     }}
     payload = json.dumps(data)
     # 1. Output marked payload to stdout for StreamCapture
@@ -120,6 +165,8 @@ def extract_runtime_profile(stdout: str) -> RuntimeProfile | None:
         raw_data: Any = json.loads(first_line)
         if not isinstance(raw_data, dict):
             return None
+        raw_cov = raw_data.get("coverage_percent")
+        coverage_pct = float(raw_cov) if raw_cov is not None else None
         return RuntimeProfile(
             collected_count=int(raw_data.get("collected_count", 0)),
             executed_count=int(raw_data.get("executed_count", 0)),
@@ -127,6 +174,7 @@ def extract_runtime_profile(stdout: str) -> RuntimeProfile | None:
             assertions_by_test={
                 str(k): int(v) for k, v in raw_data.get("assertions_by_test", {}).items()
             },
+            coverage_percent=coverage_pct,
         )
     except (json.JSONDecodeError, ValueError, TypeError) as err:
         logger.warning("Failed to decode runtime profile payload: %s", err)

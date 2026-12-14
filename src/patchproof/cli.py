@@ -244,6 +244,13 @@ def build_parser() -> argparse.ArgumentParser:
         default="ensemble",
         help="Spectrum-based fault localization algorithm (default: ensemble)",
     )
+    verify_parser.add_argument(
+        "--coverage-tolerance",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help="Maximum allowed coverage drop in percentage points (e.g. 2.0)",
+    )
 
     setup_runner_parser = subparsers.add_parser(
         "setup-runner",
@@ -567,6 +574,10 @@ def format_json_report(
             "test_tampering_detected": result.test_tampering_detected,
             "tampering_details": list(result.tampering_details),
             "collection_failure": result.collection_failure_occurred,
+            "baseline_coverage_percent": result.baseline_coverage_percent,
+            "patched_coverage_percent": result.patched_coverage_percent,
+            "coverage_delta": result.coverage_delta,
+            "coverage_regression_detected": result.coverage_regression_detected,
         },
         "execution": {
             "baseline": {
@@ -1161,10 +1172,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(f"patchproof: error: failed to read patch file: {err}\n")
             return ExitCode.CLI_ERROR
 
-    # 4. Validate timeout
+    # 4. Validate timeout & coverage tolerance
     if args.timeout <= 0.0 or args.timeout > 300.0:
         sys.stderr.write(
             f"patchproof: error: timeout must be between 0.1 and 300.0s, got {args.timeout}\n"
+        )
+        return ExitCode.CLI_ERROR
+    if args.coverage_tolerance is not None and args.coverage_tolerance < 0.0:
+        sys.stderr.write(
+            "patchproof: error: coverage tolerance must be >= 0.0, "
+            f"got {args.coverage_tolerance}\n"
         )
         return ExitCode.CLI_ERROR
 
@@ -1251,6 +1268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             disambiguate_flakes=args.disambiguate_flakes,
             allow_test_edits=args.allow_test_edits,
             baseline_ref=baseline_ref,
+            coverage_tolerance=args.coverage_tolerance,
         )
     except SandboxSecurityError as err:
         sys.stderr.write(f"patchproof: security error: {err}\n")
