@@ -6,7 +6,6 @@ and token-optimized feedback prompt generation for AI coding agents (Aider, Curs
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -18,6 +17,7 @@ from patchproof.models.sandbox import (
     PatchVerdict,
     RegressionClassification,
 )
+from patchproof.reporting.sbfl import get_sbfl_algorithm
 
 _TB_FRAME_RE = re.compile(
     r'File\s+"(?P<file>[^"]+)",\s+line\s+(?P<line>\d+)(?:,\s+in\s+(?P<func>[^\n]+))?(?:\n\s+(?P<code>.+))?'
@@ -65,12 +65,14 @@ class AISelfHealingReport:
     preserved_tests_count: int
     hunk_suspicions: tuple[HunkSuspicion, ...]
     prompt_feedback: str
+    sbfl_algorithm: str = "ensemble"
 
     def to_dict(self) -> dict[str, Any]:
         """Convert diagnostic report to JSON-serializable dictionary."""
         return {
             "verdict": self.verdict,
             "summary": self.summary,
+            "sbfl_algorithm": self.sbfl_algorithm,
             "preserved_tests_count": self.preserved_tests_count,
             "regressions_count": len(self.regressions),
             "hunk_suspicions": [
@@ -128,8 +130,10 @@ def correlate_hunks_with_traceback(
     frames: Sequence[TracebackFrame],
     total_failed: int = 1,
     total_passed: int = 1,
+    sbfl_algorithm: str = "ensemble",
 ) -> list[HunkSuspicion]:
-    """Correlate traceback frames against patch hunks using Ochiai-inspired suspicion scoring."""
+    """Correlate traceback frames against patch hunks using SBFL suspicion scoring."""
+    algo = get_sbfl_algorithm(sbfl_algorithm)
     suspicions: list[HunkSuspicion] = []
 
     for delta in patch.file_deltas:
@@ -154,13 +158,12 @@ def correlate_hunks_with_traceback(
                         matched_funcs.append(frame.func_name)
 
             if matched_lines:
-                # Ochiai Suspicion: failed / sqrt(total_failed * (failed + passed))
-                # For direct traceback hit, failed=1, passed=0 gives score 1.0 / sqrt(total_failed)
-                denom = math.sqrt(max(1, total_failed) * max(1, total_failed))
-                score = min(1.0, 1.0 / denom if denom > 0 else 0.95)
-                # Boost if exact line matched
-                if any(hunk_start <= line <= hunk_end for line in matched_lines):
-                    score = max(score, 0.92)
+                score = algo.score(
+                    ef=1,
+                    ep=0,
+                    nf=max(0, total_failed - 1),
+                    np=max(0, total_passed),
+                )
 
                 unique_lines = tuple(sorted(set(matched_lines)))
                 suspicions.append(
@@ -196,6 +199,7 @@ def generate_ai_feedback(
     result: ComparativeExecutionResult,
     patch: CanonicalPatch | None = None,
     max_traceback_lines: int = 15,
+    sbfl_algorithm: str = "ensemble",
 ) -> AISelfHealingReport:
     """Generate high-density, token-optimized feedback prompt for AI self-correction."""
     verdict_str = result.verdict.value.upper()
@@ -221,6 +225,7 @@ def generate_ai_feedback(
             preserved_tests_count=preserved_count,
             hunk_suspicions=(),
             prompt_feedback=prompt,
+            sbfl_algorithm=sbfl_algorithm,
         )
 
     # Gather regression details
@@ -256,6 +261,7 @@ def generate_ai_feedback(
                 frames,
                 total_failed=len(regressed_comparisons),
                 total_passed=preserved_count,
+                sbfl_algorithm=sbfl_algorithm,
             )
             all_suspicions.extend(hunk_suspicions)
 
@@ -327,4 +333,5 @@ def generate_ai_feedback(
         preserved_tests_count=preserved_count,
         hunk_suspicions=sorted_suspicions,
         prompt_feedback="\n".join(buf),
+        sbfl_algorithm=sbfl_algorithm,
     )

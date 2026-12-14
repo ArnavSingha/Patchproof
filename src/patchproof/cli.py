@@ -238,6 +238,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable automatic cached dependency image resolution for Python repositories",
     )
+    verify_parser.add_argument(
+        "--sbfl-algorithm",
+        choices=["ochiai", "tarantula", "dstar", "zoltar", "barinel", "ensemble"],
+        default="ensemble",
+        help="Spectrum-based fault localization algorithm (default: ensemble)",
+    )
 
     setup_runner_parser = subparsers.add_parser(
         "setup-runner",
@@ -530,7 +536,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def format_json_report(result: ComparativeExecutionResult, patch_content: str = "") -> str:
+def format_json_report(
+    result: ComparativeExecutionResult,
+    patch_content: str = "",
+    sbfl_algorithm: str = "ensemble",
+) -> str:
     """Format comparative execution result as structured JSON."""
     canonical_patch: CanonicalPatch | None = None
     if patch_content:
@@ -539,7 +549,9 @@ def format_json_report(result: ComparativeExecutionResult, patch_content: str = 
         except Exception:
             pass
 
-    ai_report = generate_ai_feedback(result, patch=canonical_patch)
+    ai_report = generate_ai_feedback(
+        result, patch=canonical_patch, sbfl_algorithm=sbfl_algorithm
+    )
 
     report = {
         "verdict": result.verdict.value,
@@ -1266,7 +1278,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 canonical_p = parse_patch(patch_content)
             except Exception:
                 pass
-        ai_diag = generate_ai_feedback(result, patch=canonical_p)
+        ai_diag = generate_ai_feedback(
+            result, patch=canonical_p, sbfl_algorithm=args.sbfl_algorithm
+        )
         sys.stderr.write(ai_diag.prompt_feedback + "\n")
 
     cert_obj: ProofCertificate | None = None
@@ -1347,7 +1361,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(f"patchproof: error: failed to write SVG badge: {err}\n")
 
     if args.json:
-        sys.stdout.write(format_json_report(result, patch_content=patch_content) + "\n")
+        sys.stdout.write(
+            format_json_report(
+                result,
+                patch_content=patch_content,
+                sbfl_algorithm=args.sbfl_algorithm,
+            )
+            + "\n"
+        )
     else:
         sys.stdout.write(format_terminal_report(result, verbose=args.verbose) + "\n")
 

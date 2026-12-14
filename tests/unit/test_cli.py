@@ -1180,4 +1180,32 @@ def test_main_heal_dry_run_skips_container_execution(
     assert "[dry-run] would run self-healing loop" in capsys.readouterr().out
 
 
+@patch("patchproof.cli.ComparativeRunner")
+def test_main_verify_sbfl_algorithm_passed_to_json_report(
+    mock_runner_cls: MagicMock,
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    patch_file = tmp_path / "valid.patch"
+    patch_file.write_text("--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
+    mock_runner_cls.return_value = mock_runner
+
+    ret = main(
+        [
+            "verify",
+            str(patch_file),
+            "--no-auto-deps",
+            "--json",
+            "--sbfl-algorithm",
+            "tarantula",
+        ]
+    )
+    assert ret == ExitCode.ACCEPTED
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ai_feedback"]["sbfl_algorithm"] == "tarantula"
+
+
 
