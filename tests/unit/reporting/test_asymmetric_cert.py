@@ -125,8 +125,11 @@ def test_generate_asymmetric_certificate() -> None:
     assert cert.assertion_baseline_count == 5
     assert cert.assertion_patched_count == 5
 
-    # Verification with embedded public key
-    assert verify_certificate(cert) is True
+    # Verification without an explicit public key must fail closed by default
+    assert verify_certificate(cert) is False
+
+    # Explicit opt-in for embedded public key
+    assert verify_certificate(cert, allow_embedded_key=True) is True
 
     # Verification with explicit public key
     assert verify_certificate(cert, public_key_pem=pub_pem) is True
@@ -134,7 +137,7 @@ def test_generate_asymmetric_certificate() -> None:
 
 def test_asymmetric_certificate_rejects_tampering() -> None:
     """Certificate verification fails if any property is tampered with."""
-    priv_pem, _ = generate_ed25519_keypair()
+    priv_pem, pub_pem = generate_ed25519_keypair()
     result = make_dummy_comparative_result()
     cert = generate_certificate(
         result,
@@ -161,7 +164,7 @@ def test_asymmetric_certificate_rejects_tampering() -> None:
         assertion_baseline_count=cert.assertion_baseline_count,
         assertion_patched_count=cert.assertion_patched_count,
     )
-    assert verify_certificate(tampered_cert) is False
+    assert verify_certificate(tampered_cert, public_key_pem=pub_pem) is False
 
 
 def test_backwards_compatible_hmac_certificate() -> None:

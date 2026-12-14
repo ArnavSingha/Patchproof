@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import pathlib
+import subprocess
 import sys
 from collections.abc import Sequence
 from enum import IntEnum
@@ -1301,22 +1302,47 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         sys.stderr.write(ai_diag.prompt_feedback + "\n")
 
+    signing_key_pem: str | None = None
+    if getattr(args, "private_key", None):
+        pk_path = pathlib.Path(args.private_key)
+        if not pk_path.is_file():
+            sys.stderr.write(
+                f"patchproof: error: private key file not found: {args.private_key}\n"
+            )
+            return ExitCode.CLI_ERROR
+        try:
+            signing_key_pem = pk_path.read_text(encoding="utf-8")
+        except OSError as err:
+            sys.stderr.write(
+                f"patchproof: error: failed to read private key file: {err}\n"
+            )
+            return ExitCode.CLI_ERROR
+
+    resolved_base_commit: str | None = None
+    if args.cert or getattr(args, "in_toto", None):
+        try:
+            rev_res = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=str(repo_path),
+                capture_output=True,
+                text=True,
+                shell=False,
+                timeout=5,
+                check=False,
+            )
+            if rev_res.returncode == 0 and rev_res.stdout.strip():
+                resolved_base_commit = rev_res.stdout.strip()
+        except (subprocess.SubprocessError, OSError):
+            resolved_base_commit = None
+
     cert_obj: ProofCertificate | None = None
     if args.cert:
         cert_out = pathlib.Path(args.cert)
         try:
-            signing_key_pem: str | None = None
-            if args.private_key:
-                pk_path = pathlib.Path(args.private_key)
-                if pk_path.is_file():
-                    signing_key_pem = pk_path.read_text(encoding="utf-8")
-                else:
-                    sys.stderr.write(
-                        f"patchproof: warning: private key file not found: {args.private_key}\n"
-                    )
             cert_obj = generate_certificate(
                 result,
                 patch_content=patch_content,
+                base_commit=resolved_base_commit,
                 secret_key=args.secret_key,
                 private_key_pem=signing_key_pem,
                 signer_identity=args.signer_identity,
@@ -1330,15 +1356,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if getattr(args, "in_toto", None):
         in_toto_out = pathlib.Path(args.in_toto)
         try:
-            signing_key_pem = None
-            if args.private_key:
-                pk_path = pathlib.Path(args.private_key)
-                if pk_path.is_file():
-                    signing_key_pem = pk_path.read_text(encoding="utf-8")
             if not cert_obj:
                 cert_obj = generate_certificate(
                     result,
                     patch_content=patch_content,
+                    base_commit=resolved_base_commit,
                     secret_key=args.secret_key,
                     private_key_pem=signing_key_pem,
                     signer_identity=args.signer_identity,

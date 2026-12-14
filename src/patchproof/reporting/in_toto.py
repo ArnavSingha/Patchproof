@@ -12,12 +12,9 @@ import hashlib
 import json
 from typing import Any
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519
-
 from patchproof import __version__
 from patchproof.models.sandbox import ComparativeExecutionResult
+from patchproof.reporting.asymmetric import sign_payload_ed25519, verify_payload_ed25519
 from patchproof.reporting.certificate import ProofCertificate
 
 
@@ -57,12 +54,12 @@ def build_slsa_provenance_predicate(
 
     return {
         "buildDefinition": {
-            "buildType": "https://patchproof.dev/verifier/v0.3",
+            "buildType": f"https://patchproof.dev/verifier/v{__version__}",
             "externalParameters": {
                 "base_commit": cert.base_commit,
                 "patch_sha256": cert.patch_sha256,
                 "signer_identity": cert.signer_identity or "unspecified",
-                "signer_identity_is_placeholder": True,
+                "signer_identity_is_placeholder": not bool(cert.signer_identity),
             },
             "internalParameters": {
                 "sandbox_isolated": cert.sandbox_isolated,
@@ -134,16 +131,7 @@ def build_dsse_envelope(
     """Create and sign a Dead Simple Signing Envelope (DSSE) for an in-toto statement."""
     statement_bytes = json.dumps(statement, separators=(",", ":"), sort_keys=True).encode("utf-8")
     pae_bytes = PAE(payload_type, statement_bytes)
-
-    priv_key = serialization.load_pem_private_key(
-        private_key_pem.encode("utf-8"),
-        password=None,
-    )
-    if not isinstance(priv_key, ed25519.Ed25519PrivateKey):
-        raise ValueError("Provided key is not an Ed25519 private key")
-
-    sig_bytes = priv_key.sign(pae_bytes)
-    sig_b64 = base64.b64encode(sig_bytes).decode("ascii")
+    sig_b64 = sign_payload_ed25519(pae_bytes, private_key_pem)
 
     envelope = {
         "payloadType": payload_type,
@@ -172,17 +160,9 @@ def verify_dsse_envelope(
 
         payload_bytes = base64.b64decode(payload_b64.encode("ascii"))
         pae_bytes = PAE(payload_type, payload_bytes)
-
-        pub_key = serialization.load_pem_public_key(
-            public_key_pem.encode("utf-8"),
-        )
-        if not isinstance(pub_key, ed25519.Ed25519PublicKey):
-            return False
-
         sig_b64 = signatures[0].get("sig", "")
-        sig_bytes = base64.b64decode(sig_b64.encode("ascii"))
-
-        pub_key.verify(sig_bytes, pae_bytes)
-        return True
-    except (InvalidSignature, ValueError, KeyError, Exception):
+        if not isinstance(sig_b64, str) or not sig_b64:
+            return False
+        return verify_payload_ed25519(pae_bytes, sig_b64, public_key_pem)
+    except Exception:
         return False

@@ -194,6 +194,8 @@ def verify_certificate(
     cert: ProofCertificate,
     secret_key: str | None = None,
     public_key_pem: str | None = None,
+    *,
+    allow_embedded_key: bool = False,
 ) -> bool:
     """Verify that the certificate signature matches its payload and was not tampered with."""
     payload = _compute_digest_payload(
@@ -214,7 +216,11 @@ def verify_certificate(
     )
 
     if cert.algorithm == "Ed25519":
-        target_pub = public_key_pem or cert.public_key_pem
+        target_pub = (
+            public_key_pem
+            if public_key_pem is not None
+            else (cert.public_key_pem if allow_embedded_key else None)
+        )
         if not target_pub:
             return False
         return verify_payload_ed25519(payload, cert.signature, target_pub)

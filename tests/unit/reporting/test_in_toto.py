@@ -101,10 +101,16 @@ def test_build_in_toto_statement_structure() -> None:
     assert "sha256" in statement["subject"][0]["digest"]
     assert statement["predicateType"] == "https://slsa.dev/provenance/v1"
 
+    from patchproof import __version__
+
     predicate = statement["predicate"]
     assert "buildDefinition" in predicate
     assert "runDetails" in predicate
-    assert predicate["buildDefinition"]["buildType"] == "https://patchproof.dev/verifier/v0.3"
+    assert predicate["buildDefinition"]["buildType"] == (
+        f"https://patchproof.dev/verifier/v{__version__}"
+    )
+    ext_params = predicate["buildDefinition"]["externalParameters"]
+    assert ext_params["signer_identity_is_placeholder"] is False
     assert predicate["runDetails"]["builder"]["id"] == "https://patchproof.dev/docker-sandbox"
     assert predicate["runDetails"]["byproducts"][0]["verdict"] == "accepted"
 

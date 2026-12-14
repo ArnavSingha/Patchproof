@@ -1259,4 +1259,33 @@ def test_main_verify_negative_coverage_tolerance_rejected(
     assert "coverage tolerance must be >= 0.0" in capsys.readouterr().err
 
 
+@patch("patchproof.cli.ComparativeRunner")
+def test_main_verify_missing_private_key_fails_closed(
+    mock_runner_cls: MagicMock,
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    patch_file = tmp_path / "valid.patch"
+    patch_file.write_text("--- a/foo.py\n+++ b/foo.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
+    mock_runner_cls.return_value = mock_runner
+
+    ret = main(
+        [
+            "verify",
+            str(patch_file),
+            "--no-auto-deps",
+            "--cert",
+            str(tmp_path / "out.cert.json"),
+            "--private-key",
+            str(tmp_path / "missing.pem"),
+        ]
+    )
+    assert ret == ExitCode.CLI_ERROR
+    assert not (tmp_path / "out.cert.json").exists()
+    assert "private key file not found" in capsys.readouterr().err
+
+
 
