@@ -6,6 +6,7 @@ import logging
 import os
 import pathlib
 import shutil
+import stat
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
@@ -62,6 +63,45 @@ BASELINE_INFRASTRUCTURE_FAILURES = (
     SandboxFailureReason.UNSUPPORTED_ENGINE,
     SandboxFailureReason.SETUP_ERROR,
 )
+
+
+def _ensure_container_readable(staging_root: pathlib.Path) -> None:
+    """Ensure staging directory and non-symlink contents are readable by UID 10001 on POSIX.
+
+    ``tempfile.mkdtemp()`` creates directories with mode ``0o700`` owned by the host user,
+    which blocks the container's unprivileged ``USER 10001:10001`` from traversing ``/workspace``.
+    """
+    if os.name == "nt":
+        return
+
+    dir_bits = stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+    file_bits = stat.S_IRGRP | stat.S_IROTH
+
+    try:
+        root_mode = stat.S_IMODE(os.lstat(staging_root).st_mode)
+        os.chmod(staging_root, root_mode | dir_bits)
+    except OSError:
+        return
+
+    for current_root, dirnames, filenames in os.walk(staging_root, followlinks=False):
+        for dirname in dirnames:
+            dpath = os.path.join(current_root, dirname)
+            if os.path.islink(dpath):
+                continue
+            try:
+                mode = stat.S_IMODE(os.lstat(dpath).st_mode)
+                os.chmod(dpath, mode | dir_bits)
+            except OSError:
+                pass
+        for filename in filenames:
+            fpath = os.path.join(current_root, filename)
+            if os.path.islink(fpath):
+                continue
+            try:
+                mode = stat.S_IMODE(os.lstat(fpath).st_mode)
+                os.chmod(fpath, mode | file_bits)
+            except OSError:
+                pass
 
 
 def safe_copy_repository(
@@ -298,6 +338,9 @@ class ComparativeRunner:
                 )
             )
 
+            # Ensure UID 10001 inside Linux containers can traverse/read baseline staging
+            _ensure_container_readable(baseline_staging)
+
             # Step 3: Execute baseline test container
             baseline_config = config.model_copy(
                 update={"host_repo_path": str(baseline_staging), "environment": guarded_env}
@@ -357,6 +400,9 @@ class ComparativeRunner:
                     failure_reason=SandboxFailureReason.SETUP_ERROR,
                 )
                 return self.classifier.classify(baseline_result, synthetic_patched)
+
+            # Ensure UID 10001 inside Linux containers can traverse/read patched staging
+            _ensure_container_readable(patched_staging)
 
             # Step 5: Execute patched test container
             patched_config = config.model_copy(

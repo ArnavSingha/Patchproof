@@ -135,3 +135,71 @@ def test_baseline_ref_head_tilde_one_used_for_both_trees(
 
     assert mock_export.call_count == 2
     assert [call.args[1] for call in mock_export.call_args_list] == ["HEAD~1", "HEAD~1"]
+
+
+def test_ensure_container_readable_grants_traverse_and_read_bits(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Verify _ensure_container_readable sets group/other read/traverse bits on POSIX."""
+    import stat
+
+    from patchproof.sandbox.comparative import _ensure_container_readable
+
+    sub = tmp_path / "pkg"
+    sub.mkdir()
+    f = sub / "mod.py"
+    f.write_text("x = 1\n", encoding="utf-8")
+
+    chmod_calls: list[tuple[str, int]] = []
+
+    def fake_chmod(path: pathlib.Path | str, mode: int) -> None:
+        chmod_calls.append((str(path), mode))
+
+    with (
+        patch("patchproof.sandbox.comparative.os.name", "posix"),
+        patch("patchproof.sandbox.comparative.os.chmod", side_effect=fake_chmod),
+    ):
+        _ensure_container_readable(tmp_path)
+
+    paths_called = {p for p, _ in chmod_calls}
+    assert str(tmp_path) in paths_called
+    assert str(sub) in paths_called
+    assert str(f) in paths_called
+
+    dir_bits = stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+    file_bits = stat.S_IRGRP | stat.S_IROTH
+    for p, mode in chmod_calls:
+        if p in (str(tmp_path), str(sub)):
+            assert (mode & dir_bits) == dir_bits
+        elif p == str(f):
+            assert (mode & file_bits) == file_bits
+
+
+def test_comparative_runner_invokes_ensure_container_readable(
+    dummy_config: ContainerConfig,
+) -> None:
+    """Verify ComparativeRunner calls _ensure_container_readable for baseline and patched."""
+    mock_runner = MagicMock()
+    mock_runner.run.return_value = ExecutionResult(
+        exit_code=0,
+        stdout="PASSED test_dummy.py::test_ok\n1 passed in 0.05s",
+        stderr="",
+        duration_seconds=0.1,
+    )
+    engine = ComparativeRunner(runner=mock_runner)
+    patch_str = (
+        "diff --git a/test_dummy.py b/test_dummy.py\n"
+        "--- a/test_dummy.py\n"
+        "+++ b/test_dummy.py\n"
+        "@@ -1 +1 @@\n"
+        "-def test_ok(): assert True\n"
+        "+def test_ok(): assert 1 == 1\n"
+    )
+
+    with (
+        patch("patchproof.sandbox.comparative.is_git_repository", return_value=False),
+        patch("patchproof.sandbox.comparative._ensure_container_readable") as mock_readable,
+    ):
+        engine.run(patch=patch_str, config=dummy_config)
+
+    assert mock_readable.call_count == 2
