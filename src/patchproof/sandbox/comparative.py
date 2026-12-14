@@ -43,6 +43,7 @@ from patchproof.models.sandbox import (
 from patchproof.sandbox.classifier import RegressionClassifier
 from patchproof.sandbox.flakiness import disambiguate_flakiness
 from patchproof.sandbox.parser import PytestOutputParser
+from patchproof.sandbox.polyglot_parsers import TestOutputParser, select_parser
 from patchproof.sandbox.runner import ContainerRunner
 
 logger = logging.getLogger(__name__)
@@ -187,11 +188,12 @@ class ComparativeRunner:
     def __init__(
         self,
         runner: ContainerRunner | None = None,
-        parser: PytestOutputParser | None = None,
+        parser: TestOutputParser | None = None,
         classifier: RegressionClassifier | None = None,
     ) -> None:
         self.runner = runner or ContainerRunner()
-        self.parser = parser or PytestOutputParser()
+        self._custom_parser = parser
+        self.parser: TestOutputParser = parser or PytestOutputParser()
         self.classifier = classifier or RegressionClassifier()
 
     def run(
@@ -394,7 +396,9 @@ class ComparativeRunner:
                     summary=f"Infrastructure failure: Docker daemon is unavailable ({err})",
                 )
 
-            base_report = self.parser.parse(
+            active_parser = self._custom_parser or select_parser(config.entrypoint_command)
+
+            base_report = active_parser.parse(
                 stdout=base_raw.stdout,
                 stderr=base_raw.stderr,
                 exit_code=base_raw.exit_code,
@@ -457,7 +461,7 @@ class ComparativeRunner:
                     summary=f"Patched run infrastructure failure: Docker unavailable ({err})",
                 )
 
-            patch_report = self.parser.parse(
+            patch_report = active_parser.parse(
                 stdout=patched_raw.stdout,
                 stderr=patched_raw.stderr,
                 exit_code=patched_raw.exit_code,

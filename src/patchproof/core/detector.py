@@ -43,7 +43,7 @@ DEFAULT_PROFILES: dict[ProjectKind, ProjectProfile] = {
     ProjectKind.GO: ProjectProfile(
         kind=ProjectKind.GO,
         default_image=None,
-        default_test_command=("go", "test", "./..."),
+        default_test_command=("go", "test", "-v", "./..."),
     ),
     ProjectKind.RUST: ProjectProfile(
         kind=ProjectKind.RUST,

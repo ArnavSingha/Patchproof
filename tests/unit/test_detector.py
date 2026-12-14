@@ -41,7 +41,7 @@ class TestProjectStackDetector:
 
         assert profile.kind == ProjectKind.GO
         assert profile.default_image is None
-        assert profile.default_test_command == ("go", "test", "./...")
+        assert profile.default_test_command == ("go", "test", "-v", "./...")
 
     def test_detects_rust_project_cargo_toml(self, tmp_path: pathlib.Path) -> None:
         (tmp_path / "Cargo.toml").write_text("[package]\nname = 'foo'\nversion = '0.1.0'\n")
