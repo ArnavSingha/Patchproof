@@ -1,14 +1,21 @@
-# PatchProof Release Readiness Review: v0.3.0
+# PatchProof Release Readiness Review: v0.5.0
 
-**Milestone:** Enterprise Supply-Chain, Polyglot Verification, Differential Mutation & SWE-bench Sentinel  
-**Release Target:** PatchProof Core v0.3.0  
+**Milestone:** Enterprise Supply-Chain, Polyglot Verification, Multi-Algorithm SBFL & Coverage Gating  
+**Release Target:** PatchProof Core v0.5.0  
 **Status:** **READY FOR RELEASE SIGN-OFF (LINUX CI VALIDATED)**  
-**Audit Review Date:** November 30, 2026  
+**Audit Review Date:** December 14, 2026  
 **Security Posture:** Zero-Trust Hermetic Verification & Cryptographic Provenance  
 
 ---
 
 ## 1. Executive Summary & Architectural Scope
+
+### v0.4.0–v0.5.0 Additions
+- Automatic cached Python dependency runner images (`DEFER-1`, `--no-auto-deps`)
+- Multi-algorithm SBFL (`--sbfl-algorithm ochiai|tarantula|dstar|zoltar|barinel|ensemble`)
+- Coverage regression gating (`--coverage-tolerance`) via zero-dependency stdlib runtime guard tracing
+- `patchproof explain <cert.json>`, `--dry-run` for `doctor`/`init-agent`/`heal`, Hypothesis property tests, and `pytest-benchmark`
+- Linux UID `10001` staging permissions fix (`_ensure_container_readable`) and `-rA` pytest parsing under `addopts = "-q"`
 
 PatchProof v0.3.0 establishes the zero-trust verification and cryptographic provenance standard for autonomous AI software factories. Synthesized directly from our 11,629-agent skills library (drawing upon `generator-verifier`, `create-formal-verification-skill`, `verification-before-completion`, and `doubt-driven-development`), this release transforms PatchProof from a local verification utility into an enterprise-grade attestation gate.
 

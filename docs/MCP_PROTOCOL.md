@@ -20,5 +20,5 @@ patchproof mcp
 ```
 
 ```json
-{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05", "serverInfo": {"name": "patchproof", "version": "0.4.2"}}}
+{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05", "serverInfo": {"name": "patchproof", "version": "0.5.0"}}}
 ```
