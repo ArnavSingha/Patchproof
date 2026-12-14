@@ -134,7 +134,7 @@ class DockerCommandBuilder:
         except (ValueError, OSError):
             is_staging = False
 
-        bind_readonly = ",readonly=true" if not is_staging else ""
+        bind_readonly = ",readonly=true"
 
         cmd: list[str] = [
             "docker",

@@ -211,7 +211,8 @@ def test_comparative_runner_merges_static_and_dynamic_tampering_details(
     """Verify static AST and dynamic runtime tampering details are merged, not overwritten."""
     import json
 
-    from patchproof.core.runtime_guard import MARKER_PREFIX
+    nonce = "testnonce1234"
+    marker = f"__PATCHPROOF_RUNTIME_PROFILE_{nonce}__="
 
     base_profile = {
         "collected_count": 1,
@@ -229,13 +230,13 @@ def test_comparative_runner_merges_static_and_dynamic_tampering_details(
     mock_runner.run.side_effect = [
         ExecutionResult(
             exit_code=0,
-            stdout=f"PASSED test_dummy.py::test_ok\n{MARKER_PREFIX}{json.dumps(base_profile)}\n",
+            stdout=f"PASSED test_dummy.py::test_ok\n{marker}{json.dumps(base_profile)}\n",
             stderr="",
             duration_seconds=0.1,
         ),
         ExecutionResult(
             exit_code=0,
-            stdout=f"PASSED test_dummy.py::test_ok\n{MARKER_PREFIX}{json.dumps(patched_profile)}\n",
+            stdout=f"PASSED test_dummy.py::test_ok\n{marker}{json.dumps(patched_profile)}\n",
             stderr="",
             duration_seconds=0.1,
         ),
@@ -252,7 +253,10 @@ def test_comparative_runner_merges_static_and_dynamic_tampering_details(
         "+def test_ok(): pass\n"
     )
 
-    with patch("patchproof.sandbox.comparative.is_git_repository", return_value=False):
+    with (
+        patch("patchproof.sandbox.comparative.is_git_repository", return_value=False),
+        patch("patchproof.sandbox.comparative.secrets.token_hex", return_value=nonce),
+    ):
         res = engine.run(patch=patch_str, config=dummy_config)
 
     assert res.test_tampering_detected is True

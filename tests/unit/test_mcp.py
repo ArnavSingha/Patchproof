@@ -6,6 +6,9 @@ import json
 import pathlib
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from patchproof import __version__
 from patchproof.mcp import (
     MCPServer,
     handle_doctor_tool,
@@ -68,6 +71,7 @@ class TestMCPServerProtocol:
         assert res["id"] == 1
         assert "result" in res
         assert res["result"]["serverInfo"]["name"] == "patchproof"
+        assert res["result"]["serverInfo"]["version"] == __version__
         assert "tools" in res["result"]["capabilities"]
 
     def test_tools_list(self) -> None:
@@ -107,8 +111,12 @@ class TestMCPTools:
 
     @patch("patchproof.mcp.ComparativeRunner")
     def test_verify_patch_tool_success(
-        self, mock_runner_cls: MagicMock, tmp_path: pathlib.Path
+        self,
+        mock_runner_cls: MagicMock,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
         mock_runner = MagicMock()
         mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
         mock_runner_cls.return_value = mock_runner
@@ -132,7 +140,9 @@ class TestMCPTools:
         mock_runner_cls: MagicMock,
         mock_get_diff: MagicMock,
         tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
         mock_get_diff.return_value = "--- a/y.py\n+++ b/y.py\n@@ -1 +1 @@\n-a\n+b\n"
         mock_runner = MagicMock()
         mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
@@ -161,3 +171,69 @@ class TestMCPTools:
         assert "content" in res
         data = json.loads(res["content"][0]["text"])
         assert data["all_passed"] is True
+
+    def test_verify_patch_rejects_path_outside_allowed_root(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        allowed_dir = tmp_path / "allowed"
+        allowed_dir.mkdir()
+        outside_dir = tmp_path / "outside"
+        outside_dir.mkdir()
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(allowed_dir))
+
+        res = handle_verify_patch_tool(
+            {
+                "patch": "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-1\n+2\n",
+                "repo": str(outside_dir),
+            }
+        )
+        assert res.get("isError") is True
+        assert "outside allowed workspace root" in res["content"][0]["text"]
+
+    def test_verify_patch_rejects_allow_test_edits(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+        res = handle_verify_patch_tool(
+            {
+                "patch": "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-1\n+2\n",
+                "repo": str(tmp_path),
+                "allow_test_edits": True,
+            }
+        )
+        assert res.get("isError") is True
+        assert "allow_test_edits=True" in res["content"][0]["text"]
+
+    def test_verify_patch_rejects_excessive_timeout(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+        res = handle_verify_patch_tool(
+            {
+                "patch": "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-1\n+2\n",
+                "repo": str(tmp_path),
+                "timeout": 999.0,
+            }
+        )
+        assert res.get("isError") is True
+        assert "Timeout" in res["content"][0]["text"]
+
+    @patch("patchproof.mcp.get_head_diff")
+    @patch("patchproof.mcp.ComparativeRunner")
+    def test_verify_git_head_uses_head_tilde_1_baseline(
+        self,
+        mock_runner_cls: MagicMock,
+        mock_head_diff: MagicMock,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+        mock_head_diff.return_value = "--- a/y.py\n+++ b/y.py\n@@ -1 +1 @@\n-a\n+b\n"
+        mock_runner = MagicMock()
+        mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
+        mock_runner_cls.return_value = mock_runner
+
+        res = handle_verify_git_tool({"repo": str(tmp_path), "target": "head"})
+        assert res.get("isError") is not True
+        mock_runner.run.assert_called_once()
+        assert mock_runner.run.call_args.kwargs["baseline_ref"] == "HEAD~1"

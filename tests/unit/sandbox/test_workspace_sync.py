@@ -79,10 +79,10 @@ class TestWorkspaceSynchronization:
         assert len(workspace_mount) == 1
         assert "readonly=true" in workspace_mount[0]
 
-    def test_staging_directory_mounted_writable(self, tmp_path: pathlib.Path) -> None:
-        """Verify staging directory inside tempdir is mounted writable for test caches."""
+    def test_staging_directory_mounted_readonly(self, tmp_path: pathlib.Path) -> None:
+        """Verify staging directory inside tempdir is also mounted read-only."""
         temp_root = pathlib.Path(tempfile.gettempdir())
-        staging_dir = temp_root / "patchproof-staging-writable-test"
+        staging_dir = temp_root / "patchproof-staging-readonly-test"
         staging_dir.mkdir(exist_ok=True)
 
         try:
@@ -97,8 +97,8 @@ class TestWorkspaceSynchronization:
                 arg for arg in cmd if "type=bind" in arg and "target=/workspace" in arg
             ]
             assert len(workspace_mount) == 1
-            # Must NOT be readonly so pytest can generate caches and test outputs
-            assert "readonly=true" not in workspace_mount[0]
+            # Staging mount must be read-only; pytest caches go to /tmp tmpfs
+            assert "readonly=true" in workspace_mount[0]
         finally:
             staging_dir.rmdir()
 

@@ -17,6 +17,13 @@ logger = logging.getLogger(__name__)
 MARKER_PREFIX = "__PATCHPROOF_RUNTIME_PROFILE__="
 
 
+def _marker_prefix(nonce: str | None) -> str:
+    """Return the stdout marker prefix, optionally authenticated with a per-run nonce."""
+    if nonce:
+        return f"__PATCHPROOF_RUNTIME_PROFILE_{nonce}__="
+    return MARKER_PREFIX
+
+
 class RuntimeProfile(BaseModel):
     """Immutable telemetry profile capturing dynamic runtime test execution metrics."""
 
@@ -38,8 +45,9 @@ class RuntimeProfile(BaseModel):
     )
 
 
-def generate_runtime_guard_plugin() -> str:
+def generate_runtime_guard_plugin(nonce: str | None = None) -> str:
     """Generate self-contained Python source code for the injected pytest runtime guard plugin."""
+    marker_prefix = _marker_prefix(nonce)
     return f'''"""Auto-injected PatchProof Runtime Assertion Guard plugin.
 
 Collects empirical assertion counts and execution metrics during test execution.
@@ -53,7 +61,7 @@ import os
 import pathlib
 import sys
 
-MARKER_PREFIX = "{MARKER_PREFIX}"
+MARKER_PREFIX = "{marker_prefix}"
 
 class RuntimeAssertionTracker:
     def __init__(self) -> None:
@@ -148,17 +156,18 @@ def pytest_sessionfinish(session, exitstatus) -> None:
 '''
 
 
-def extract_runtime_profile(stdout: str) -> RuntimeProfile | None:
+def extract_runtime_profile(stdout: str, nonce: str | None = None) -> RuntimeProfile | None:
     """Extract and parse RuntimeProfile from captured container stdout.
 
     Returns None if marker is not found or payload is invalid JSON.
     """
-    if MARKER_PREFIX not in stdout:
+    prefix = _marker_prefix(nonce)
+    if prefix not in stdout:
         return None
 
     # Find the last marker occurrence in case of multiple runs
-    idx = stdout.rfind(MARKER_PREFIX)
-    remainder = stdout[idx + len(MARKER_PREFIX) :]
+    idx = stdout.rfind(prefix)
+    remainder = stdout[idx + len(prefix) :]
     first_line = remainder.splitlines()[0].strip()
 
     try:

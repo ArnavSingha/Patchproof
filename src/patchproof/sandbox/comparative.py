@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import pathlib
+import secrets
 import shutil
 import stat
 import tempfile
@@ -63,6 +64,16 @@ BASELINE_INFRASTRUCTURE_FAILURES = (
     SandboxFailureReason.UNSUPPORTED_ENGINE,
     SandboxFailureReason.SETUP_ERROR,
 )
+
+
+def _is_python_pytest_entrypoint(entrypoint: tuple[str, ...]) -> bool:
+    """Return True only when the container entrypoint invokes pytest."""
+    if not entrypoint:
+        return False
+    exe = pathlib.Path(entrypoint[0]).name.lower()
+    if exe == "pytest":
+        return True
+    return exe.startswith("python") and "pytest" in entrypoint
 
 
 def _ensure_container_readable(staging_root: pathlib.Path) -> None:
@@ -319,25 +330,33 @@ class ComparativeRunner:
                         summary=f"Security violation during staging: {err}",
                     )
 
-            # Inject PatchProof dynamic runtime assertion guard into staging trees
-            guard_source = generate_runtime_guard_plugin()
-            (baseline_staging / "patchproof_runtime_guard.py").write_text(
-                guard_source, encoding="utf-8"
-            )
-            (patched_staging / "patchproof_runtime_guard.py").write_text(
-                guard_source, encoding="utf-8"
-            )
-
-            # Enable auto-loading of runtime guard plugin in pytest
-            current_env = dict(config.environment.env_vars)
-            existing_pytest_opts = current_env.get("PYTEST_ADDOPTS", "")
-            combined_opts = f"{existing_pytest_opts} -p patchproof_runtime_guard".strip()
-            guarded_env = ContainerEnvironment(
-                env_vars=(
-                    *tuple((k, v) for k, v in current_env.items() if k != "PYTEST_ADDOPTS"),
-                    ("PYTEST_ADDOPTS", combined_opts),
+            # Inject PatchProof dynamic runtime assertion guard only for pytest entrypoints
+            guard_nonce: str | None = None
+            if _is_python_pytest_entrypoint(config.entrypoint_command):
+                guard_nonce = secrets.token_hex(16)
+                guard_source = generate_runtime_guard_plugin(nonce=guard_nonce)
+                (baseline_staging / "patchproof_runtime_guard.py").write_text(
+                    guard_source, encoding="utf-8"
                 )
-            )
+                (patched_staging / "patchproof_runtime_guard.py").write_text(
+                    guard_source, encoding="utf-8"
+                )
+
+                # Enable auto-loading of runtime guard plugin and direct pytest cache to /tmp
+                current_env = dict(config.environment.env_vars)
+                existing_pytest_opts = current_env.get("PYTEST_ADDOPTS", "")
+                combined_opts = (
+                    f"{existing_pytest_opts} -p patchproof_runtime_guard "
+                    "-o cache_dir=/tmp/.pytest_cache"
+                ).strip()
+                guarded_env = ContainerEnvironment(
+                    env_vars=(
+                        *tuple((k, v) for k, v in current_env.items() if k != "PYTEST_ADDOPTS"),
+                        ("PYTEST_ADDOPTS", combined_opts),
+                    )
+                )
+            else:
+                guarded_env = config.environment
 
             # Ensure UID 10001 inside Linux containers can traverse/read baseline staging
             _ensure_container_readable(baseline_staging)
@@ -451,6 +470,7 @@ class ComparativeRunner:
                 baseline_result,
                 patched_result,
                 coverage_tolerance=coverage_tolerance,
+                runtime_guard_nonce=guard_nonce,
             )
 
             # Step 7: Flakiness Disambiguation for introduced regressions

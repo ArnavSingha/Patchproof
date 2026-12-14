@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import pathlib
 import sys
 from typing import Any
 
+from patchproof import __version__
 from patchproof.core.git_provider import get_head_diff, get_uncommitted_diff
 from patchproof.core.healer import AutonomousHealer
 from patchproof.core.normalizer import parse_patch
@@ -217,15 +219,56 @@ def _format_result_json(result: ComparativeExecutionResult, patch_content: str =
     return json.dumps(report, indent=2)
 
 
+def _validate_mcp_repo_path(repo_arg: str) -> pathlib.Path:
+    """Validate that an MCP-supplied repository path stays inside the allowed workspace root."""
+    allowed_root = pathlib.Path(
+        os.environ.get("PATCHPROOF_MCP_ALLOWED_ROOT") or pathlib.Path.cwd()
+    ).resolve()
+    candidate = pathlib.Path(repo_arg).resolve()
+    if not candidate.is_relative_to(allowed_root):
+        raise ValueError(
+            f"Repository path '{candidate}' is outside allowed workspace root '{allowed_root}'"
+        )
+    return candidate
+
+
+def _validate_mcp_timeout(timeout_raw: Any) -> float:
+    """Validate and bound MCP execution timeout in seconds to [0.1, 300.0]."""
+    try:
+        timeout = float(timeout_raw)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"Invalid timeout value: {timeout_raw!r}") from err
+    if not (0.1 <= timeout <= 300.0):
+        raise ValueError(f"Timeout must be between 0.1 and 300.0 seconds, got {timeout}")
+    return timeout
+
+
 def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     """Execute patchproof_verify_patch tool."""
+    if bool(arguments.get("allow_test_edits", False)):
+        return {
+            "isError": True,
+            "content": [
+                {"type": "text", "text": "Error: allow_test_edits=True is prohibited over MCP."}
+            ],
+        }
+
     patch_content = arguments.get("patch", "")
     repo = arguments.get("repo", ".")
     image = arguments.get("image", DEFAULT_RUNNER_TAG)
-    timeout = float(arguments.get("timeout", 15.0))
     test_cmd_str = arguments.get("test_command")
     slice_tests = bool(arguments.get("slice", False))
     disambiguate_flakes = bool(arguments.get("disambiguate_flakes", False))
+    baseline_ref = str(arguments.get("_baseline_ref", "HEAD"))
+
+    try:
+        repo_path = _validate_mcp_repo_path(str(repo))
+        timeout = _validate_mcp_timeout(arguments.get("timeout", 15.0))
+    except ValueError as err:
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Invalid argument: {err}"}],
+        }
 
     entrypoint_cmd: tuple[str, ...] = ("pytest", "-q")
     if test_cmd_str:
@@ -239,13 +282,12 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     elif slice_tests:
         try:
             can_p = parse_patch(patch_content)
-            slice_res = slice_test_suite(pathlib.Path(repo).resolve(), can_p)
+            slice_res = slice_test_suite(repo_path, can_p)
             if not slice_res.is_full_suite_fallback and slice_res.selected_test_paths:
                 entrypoint_cmd = ("pytest", "-q", *slice_res.selected_test_paths)
         except Exception:
             pass
 
-    repo_path = pathlib.Path(repo).resolve()
     if not repo_path.is_dir():
         return {
             "isError": True,
@@ -266,13 +308,13 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     runner = ComparativeRunner()
-    allow_test_edits = bool(arguments.get("allow_test_edits", False))
     try:
         res = runner.run(
             config,
             patch_content,
             disambiguate_flakes=disambiguate_flakes,
-            allow_test_edits=allow_test_edits,
+            allow_test_edits=False,
+            baseline_ref=baseline_ref,
         )
         return {
             "content": [
@@ -291,9 +333,25 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
 
 def handle_verify_git_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     """Execute patchproof_verify_git tool."""
+    if bool(arguments.get("allow_test_edits", False)):
+        return {
+            "isError": True,
+            "content": [
+                {"type": "text", "text": "Error: allow_test_edits=True is prohibited over MCP."}
+            ],
+        }
+
     repo = arguments.get("repo", ".")
     target = arguments.get("target", "uncommitted")
-    repo_path = pathlib.Path(repo).resolve()
+
+    try:
+        repo_path = _validate_mcp_repo_path(str(repo))
+        _validate_mcp_timeout(arguments.get("timeout", 15.0))
+    except ValueError as err:
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Invalid argument: {err}"}],
+        }
 
     if not repo_path.is_dir():
         return {
@@ -325,6 +383,7 @@ def handle_verify_git_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     # Delegate to verify_patch
     forwarded_args = dict(arguments)
     forwarded_args["patch"] = patch_content
+    forwarded_args["_baseline_ref"] = "HEAD~1" if target == "head" else "HEAD"
     return handle_verify_patch_tool(forwarded_args)
 
 
@@ -446,7 +505,7 @@ class MCPServer:
                     },
                     "serverInfo": {
                         "name": "patchproof",
-                        "version": "0.1.0",
+                        "version": __version__,
                     },
                 },
             }

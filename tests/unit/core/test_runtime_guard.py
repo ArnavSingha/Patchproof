@@ -222,3 +222,31 @@ def test_runtime_guard_live_execution() -> None:
         bar_key = next(k for k in profile.assertions_by_test if "test_bar" in k)
         assert profile.assertions_by_test[foo_key] == 2
         assert profile.assertions_by_test[bar_key] == 1
+
+
+def test_generate_runtime_guard_plugin_with_nonce() -> None:
+    """Generated plugin embeds the per-run nonce in MARKER_PREFIX."""
+    code = generate_runtime_guard_plugin(nonce="abc123")
+    ast.parse(code)
+    assert "__PATCHPROOF_RUNTIME_PROFILE_abc123__=" in code
+
+
+def test_extract_runtime_profile_rejects_spoofed_or_wrong_nonce() -> None:
+    """extract_runtime_profile rejects un-nonced or mismatched-nonce stdout markers."""
+    payload = json.dumps(
+        {
+            "collected_count": 3,
+            "executed_count": 3,
+            "executed_assertions": 6,
+            "assertions_by_test": {},
+        }
+    )
+    unnonced_stdout = f"{MARKER_PREFIX}{payload}\n"
+    wrong_nonce_stdout = f"__PATCHPROOF_RUNTIME_PROFILE_wrong__={payload}\n"
+    valid_stdout = f"__PATCHPROOF_RUNTIME_PROFILE_abc123__={payload}\n"
+
+    assert extract_runtime_profile(unnonced_stdout, nonce="abc123") is None
+    assert extract_runtime_profile(wrong_nonce_stdout, nonce="abc123") is None
+    profile = extract_runtime_profile(valid_stdout, nonce="abc123")
+    assert profile is not None
+    assert profile.executed_assertions == 6

@@ -27,6 +27,7 @@ class RegressionClassifier:
         baseline_result: ExecutionResult,
         patched_result: ExecutionResult,
         coverage_tolerance: float | None = None,
+        runtime_guard_nonce: str | None = None,
     ) -> ComparativeExecutionResult:
         """Compare baseline and patched test results to produce an immutable comparative report."""
         base_report = baseline_result.test_report
@@ -143,8 +144,8 @@ class RegressionClassifier:
             )
 
         # 4. Dynamic runtime profile reconciliation & coverage regression gating
-        base_profile = extract_runtime_profile(baseline_result.stdout)
-        patch_profile = extract_runtime_profile(patched_result.stdout)
+        base_profile = extract_runtime_profile(baseline_result.stdout, nonce=runtime_guard_nonce)
+        patch_profile = extract_runtime_profile(patched_result.stdout, nonce=runtime_guard_nonce)
         dynamic_tampered, dynamic_reason = reconcile_runtime_profiles(base_profile, patch_profile)
 
         base_cov = base_profile.coverage_percent if base_profile else None
