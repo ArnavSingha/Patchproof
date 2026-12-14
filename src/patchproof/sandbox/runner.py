@@ -111,7 +111,7 @@ class ContainerRunner:
         session_id: str | None = None,
     ) -> None:
         self.max_output_bytes = max_output_bytes
-        self.preflight = preflight or DockerPreflight()
+        self.preflight = preflight or DockerPreflight(cache_ttl_seconds=30.0)
         self.session_id = session_id or uuid.uuid4().hex[:8]
 
     def run(self, config: ContainerConfig) -> ExecutionResult:
@@ -343,6 +343,10 @@ class ContainerRunner:
             )
         except (subprocess.TimeoutExpired, OSError) as err:
             logger.warning("Container removal failed for %s: %s", container_name, err)
+
+    def cleanup_stale_containers(self, max_age_seconds: float = 3600.0) -> int:
+        """Sweep orphaned PatchProof-managed containers older than max_age_seconds."""
+        return len(OrphanSweeper().cleanup_orphaned_containers(max_age_seconds=max_age_seconds))
 
 
 class OrphanSweeper:

@@ -346,6 +346,27 @@ class TestDockerPreflight:
         assert kwargs["close_fds"] is True
         assert kwargs["timeout"] == 2.0
 
+    @patch("shutil.which", return_value="/usr/bin/docker")
+    @patch("subprocess.run")
+    def test_docker_preflight_ttl_cache_and_force(
+        self, mock_run: MagicMock, mock_which: MagicMock
+    ) -> None:
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["docker", "info"],
+            returncode=0,
+            stdout="linux\n",
+            stderr="",
+        )
+        preflight = DockerPreflight(timeout_seconds=2.0, cache_ttl_seconds=30.0)
+        res1 = preflight.check()
+        res2 = preflight.check()
+        assert res1 == res2
+        assert mock_run.call_count == 1
+
+        res3 = preflight.check(force=True)
+        assert res3 == res1
+        assert mock_run.call_count == 2
+
 
 class TestParseTestCommand:
     """Test custom test command parsing, normalization, and security rejection."""

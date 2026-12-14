@@ -117,10 +117,49 @@ class TestExportGitTree:
 
         malicious_bytes = tar_buf.getvalue()
 
-        def fake_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-            return subprocess.CompletedProcess(args=[], returncode=0, stdout=malicious_bytes)
+        class FakePopen:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                self.stdout = io.BytesIO(malicious_bytes)
+                self.stderr = io.BytesIO(b"")
+                self.returncode = 0
 
-        monkeypatch.setattr(subprocess, "run", fake_run)
+            def poll(self) -> int | None:
+                return 0
+
+            def wait(self, timeout: float | None = None) -> int:
+                return 0
+
+            def kill(self) -> None:
+                pass
+
+        monkeypatch.setattr(subprocess, "Popen", FakePopen)
 
         with pytest.raises(SandboxSecurityError, match="Tar traversal detected"):
             export_git_tree(repo, "HEAD", dest)
+
+    def test_validate_tar_member_rejects_symlink_and_hardlink_escape(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        """_validate_tar_member rejects symlinks and hardlinks escaping dest_root."""
+        from patchproof.core.git_provider import _validate_tar_member
+
+        dest = tmp_path / "dest"
+        dest.mkdir()
+
+        sym_member = tarfile.TarInfo(name="bad_sym")
+        sym_member.type = tarfile.SYMTYPE
+        sym_member.linkname = "../../etc/passwd"
+        with pytest.raises(SandboxSecurityError, match="Symlink traversal detected"):
+            _validate_tar_member(sym_member, dest)
+
+        abs_sym = tarfile.TarInfo(name="abs_sym")
+        abs_sym.type = tarfile.SYMTYPE
+        abs_sym.linkname = "/etc/passwd"
+        with pytest.raises(SandboxSecurityError, match="Symlink traversal detected"):
+            _validate_tar_member(abs_sym, dest)
+
+        hard_member = tarfile.TarInfo(name="bad_hard")
+        hard_member.type = tarfile.LNKTYPE
+        hard_member.linkname = "../outside.txt"
+        with pytest.raises(SandboxSecurityError, match="Hardlink traversal detected"):
+            _validate_tar_member(hard_member, dest)

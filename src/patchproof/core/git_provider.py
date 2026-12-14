@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import pathlib
 import subprocess
 import tarfile
@@ -64,16 +63,46 @@ def get_untracked_files(repo_path: pathlib.Path | str) -> tuple[str, ...]:
     return tuple(files)
 
 
+def _validate_tar_member(member: tarfile.TarInfo, dest_root: pathlib.Path) -> None:
+    """Validate that a tar member and any link target stay strictly inside dest_root."""
+    target_path = (dest_root / member.name).resolve()
+    if not target_path.is_relative_to(dest_root):
+        raise SandboxSecurityError(
+            f"Tar traversal detected in git archive member: '{member.name}' "
+            f"points outside destination root to '{target_path}'"
+        )
+
+    if member.issym():
+        if member.linkname.startswith(("/", "\\")):
+            raise SandboxSecurityError(
+                f"Symlink traversal detected in git archive member: '{member.name}' -> "
+                f"'{member.linkname}'"
+            )
+        link_target = (target_path.parent / member.linkname).resolve()
+        if not link_target.is_relative_to(dest_root):
+            raise SandboxSecurityError(
+                f"Symlink traversal detected in git archive member: '{member.name}' -> "
+                f"'{member.linkname}'"
+            )
+    elif member.islnk():
+        link_target = (dest_root / member.linkname).resolve()
+        if not link_target.is_relative_to(dest_root):
+            raise SandboxSecurityError(
+                f"Hardlink traversal detected in git archive member: '{member.name}' -> "
+                f"'{member.linkname}'"
+            )
+
+
 def export_git_tree(
     repo_path: pathlib.Path | str,
     ref: str,
     dest_dir: pathlib.Path | str,
     subtree: str | None = None,
 ) -> bool:
-    """Export pristine git tree at ref into dest_dir without touching working copy.
+    """Stream-export pristine git tree at ref into dest_dir without touching working copy.
 
-    Guarantees baseline purity by extracting committed files directly from Git archive.
-    Rejects and fails closed on any path traversal attacks inside tar archive members.
+    Streams ``git archive`` directly into ``tarfile`` (``r|*``) in O(1) memory,
+    rejecting and failing closed on any path, symlink, or hardlink traversal.
 
     Raises:
         SandboxSecurityError: If tar archive or subtree contains path traversal sequences.
@@ -89,42 +118,47 @@ def export_git_tree(
             raise SandboxSecurityError(f"Path traversal detected in export subtree: {subtree}")
         archive_cmd.append(f"{clean_sub}/")
 
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        res = subprocess.run(
+        proc = subprocess.Popen(
             archive_cmd,
             cwd=str(resolved_repo),
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             shell=False,
             close_fds=True,
-            timeout=GIT_COMMAND_TIMEOUT_SECONDS,
         )
-    except (subprocess.SubprocessError, OSError):
-        return False
+        if proc.stdout is None:
+            return False
 
-    if res.returncode != 0 or not res.stdout:
-        return False
+        extracted_any = False
+        with tarfile.open(fileobj=proc.stdout, mode="r|*") as tar:
+            for member in tar:
+                _validate_tar_member(member, dest_root)
+                if hasattr(tarfile, "data_filter"):
+                    tar.extract(member, dest_root, filter="data")
+                else:
+                    tar.extract(member, dest_root)
+                extracted_any = True
 
-    tar_bytes = res.stdout
-    try:
-        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tar:
-            for member in tar.getmembers():
-                target_path = (dest_root / member.name).resolve()
-                try:
-                    target_path.relative_to(dest_root)
-                except ValueError as err:
-                    raise SandboxSecurityError(
-                        f"Tar traversal detected in git archive member: '{member.name}' "
-                        f"points outside destination root to '{target_path}'"
-                    ) from err
-            if hasattr(tarfile, "data_filter"):
-                tar.extractall(dest_root, filter="data")
-            else:
-                tar.extractall(dest_root)
-        return True
+        proc.wait(timeout=GIT_COMMAND_TIMEOUT_SECONDS)
+        return proc.returncode == 0 and extracted_any
     except SandboxSecurityError:
         raise
-    except Exception:
+    except (subprocess.SubprocessError, OSError, tarfile.TarError):
         return False
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.SubprocessError:
+                pass
+        if proc is not None:
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
 
 
 def get_uncommitted_diff(

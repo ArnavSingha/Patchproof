@@ -6,6 +6,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -292,16 +293,31 @@ class DockerCommandBuilder:
 class DockerPreflight:
     """Pre-flight verification for Docker daemon availability and engine mode."""
 
-    def __init__(self, timeout_seconds: float = 2.0) -> None:
+    def __init__(
+        self,
+        timeout_seconds: float = 2.0,
+        cache_ttl_seconds: float = 0.0,
+    ) -> None:
         self.timeout_seconds = timeout_seconds
+        self.cache_ttl_seconds = cache_ttl_seconds
+        self._cached_result: DockerPreflightResult | None = None
+        self._cached_at: float = 0.0
 
-    def check(self) -> DockerPreflightResult:
+    def check(self, *, force: bool = False) -> DockerPreflightResult:
         """Verify Docker is available, responsive, and operating in Linux Containers mode.
 
         Raises:
             DockerUnavailableError: If Docker binary is missing, unresponsive, or timed out.
             UnsupportedDockerEngineError: If Docker is in Windows Containers mode.
         """
+        if (
+            not force
+            and self.cache_ttl_seconds > 0.0
+            and self._cached_result is not None
+            and (time.monotonic() - self._cached_at) < self.cache_ttl_seconds
+        ):
+            return self._cached_result
+
         which_path = shutil.which("docker")
         if not which_path:
             raise DockerUnavailableError("Docker binary not found in system PATH")
@@ -333,11 +349,14 @@ class DockerPreflight:
                 f"got '{os_type}'"
             )
 
-        return DockerPreflightResult(
+        result = DockerPreflightResult(
             is_available=True,
             os_type=os_type,
             binary_path=which_path,
         )
+        self._cached_result = result
+        self._cached_at = time.monotonic()
+        return result
 
 
 PROHIBITED_COMMAND_METASYMBOLS = (

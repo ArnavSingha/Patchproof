@@ -753,6 +753,16 @@ class TestOrphanSweeper:
         assert len(rm_calls) == 0
 
 
+    @patch.object(OrphanSweeper, "cleanup_orphaned_containers", return_value=["c1", "c2"])
+    def test_cleanup_stale_containers_delegates_to_orphan_sweeper(
+        self, mock_sweep: MagicMock
+    ) -> None:
+        runner = ContainerRunner()
+        removed = runner.cleanup_stale_containers(max_age_seconds=120.0)
+        assert removed == 2
+        mock_sweep.assert_called_once_with(max_age_seconds=120.0)
+
+
 class TestDockerAvailabilityHelper:
     """Test is_docker_available helper function."""
 
