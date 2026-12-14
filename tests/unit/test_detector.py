@@ -5,6 +5,8 @@ from __future__ import annotations
 import pathlib
 
 from patchproof.core.detector import ProjectKind, detect_project_stack
+from patchproof.models.sandbox import TestOutcome
+from patchproof.sandbox.parser import PytestOutputParser
 
 
 class TestProjectStackDetector:
@@ -16,14 +18,14 @@ class TestProjectStackDetector:
 
         assert profile.kind == ProjectKind.PYTHON
         assert profile.default_image == "patchproof-runner-python:3.11"
-        assert profile.default_test_command == ("pytest", "-v")
+        assert profile.default_test_command == ("pytest", "-v", "-rA")
 
     def test_detects_python_project_requirements_txt(self, tmp_path: pathlib.Path) -> None:
         (tmp_path / "requirements.txt").write_text("pytest>=8.0.0\n")
         profile = detect_project_stack(tmp_path)
 
         assert profile.kind == ProjectKind.PYTHON
-        assert profile.default_test_command == ("pytest", "-v")
+        assert profile.default_test_command == ("pytest", "-v", "-rA")
 
     def test_detects_node_project_package_json(self, tmp_path: pathlib.Path) -> None:
         (tmp_path / "package.json").write_text('{"name": "foo", "scripts": {"test": "jest"}}\n')
@@ -55,4 +57,19 @@ class TestProjectStackDetector:
 
         assert profile.kind == ProjectKind.PYTHON
         assert profile.default_image == "patchproof-runner-python:3.11"
-        assert profile.default_test_command == ("pytest", "-v")
+        assert profile.default_test_command == ("pytest", "-v", "-rA")
+
+
+def test_pytest_parser_extracts_passed_cases_from_rA_summary_under_quiet_addopts() -> None:
+    """Verify -rA short test summary info is parsed even when addopts=-q forces dot output."""
+    stdout = (
+        "tests/test_x.py ..                                                      [100%]\n"
+        "=========================== short test summary info ============================\n"
+        "PASSED tests/test_x.py::test_one\n"
+        "PASSED tests/test_x.py::test_two\n"
+        "2 passed in 0.05s\n"
+    )
+    report = PytestOutputParser().parse(stdout, "", exit_code=0)
+    assert report.passed_count == 2
+    assert len(report.test_cases) == 2
+    assert all(tc.outcome == TestOutcome.PASS for tc in report.test_cases)
