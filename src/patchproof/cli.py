@@ -604,6 +604,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         baseline_ref=baseline_ref,
         coverage_tolerance=args.coverage_tolerance,
         auto_deps=not getattr(args, "no_auto_deps", False),
+        parallel=getattr(args, "parallel", False),
     )
     try:
         outcome = service.verify(request)

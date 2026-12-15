@@ -169,6 +169,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PCT",
         help="Maximum allowed coverage drop in percentage points (e.g. 2.0)",
     )
+    verify_parser.add_argument(
+        "--parallel",
+        action="store_true",
+        help="Run baseline and patched test containers concurrently to reduce verification latency",
+    )
 
     setup_runner_parser = subparsers.add_parser(
         "setup-runner",

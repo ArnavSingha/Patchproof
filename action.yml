@@ -22,6 +22,10 @@ inputs:
     description: "Re-run introduced regressions 3x in sandbox to filter non-deterministic flakes"
     required: false
     default: "true"
+  parallel:
+    description: "Run baseline and patched test containers concurrently to reduce verification latency"
+    required: false
+    default: "false"
   test_command:
     description: "Optional custom test execution command (e.g. 'pytest tests/ -q' or 'npm test')"
     required: false
@@ -75,7 +79,7 @@ runs:
   using: "composite"
   steps:
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: "3.11"
 
@@ -112,6 +116,7 @@ runs:
         INPUT_SLICE: ${{ inputs.slice }}
         INPUT_ANTI_CHEAT: ${{ inputs.anti_cheat }}
         INPUT_DISAMBIGUATE_FLAKES: ${{ inputs.disambiguate_flakes }}
+        INPUT_PARALLEL: ${{ inputs.parallel }}
         INPUT_TEST_COMMAND: ${{ inputs.test_command }}
         INPUT_IMAGE: ${{ inputs.image }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
@@ -138,6 +143,10 @@ runs:
 
         if [ "$INPUT_DISAMBIGUATE_FLAKES" = "true" ]; then
           ARGS+=("--disambiguate-flakes")
+        fi
+
+        if [ "$INPUT_PARALLEL" = "true" ]; then
+          ARGS+=("--parallel")
         fi
 
         if [ -n "$INPUT_TEST_COMMAND" ]; then

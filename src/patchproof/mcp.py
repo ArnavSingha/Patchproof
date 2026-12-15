@@ -266,6 +266,7 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     baseline_ref = str(arguments.get("_baseline_ref", "HEAD"))
     raw_cov_tol = arguments.get("coverage_tolerance")
     auto_deps = bool(arguments.get("auto_deps", False))
+    parallel = bool(arguments.get("parallel", False))
 
     try:
         repo_path = _validate_mcp_repo_path(str(repo))
@@ -296,6 +297,7 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
         baseline_ref=baseline_ref,
         coverage_tolerance=coverage_tolerance,
         auto_deps=auto_deps,
+        parallel=parallel,
     )
     try:
         outcome = service.verify(request)

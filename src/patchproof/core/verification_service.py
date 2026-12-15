@@ -38,6 +38,7 @@ class VerificationRequest:
     baseline_ref: str = "HEAD"
     coverage_tolerance: float | None = None
     auto_deps: bool = True
+    parallel: bool = False
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,7 @@ class VerificationService:
             allow_test_edits=request.allow_test_edits,
             baseline_ref=request.baseline_ref,
             coverage_tolerance=request.coverage_tolerance,
+            parallel=request.parallel,
         )
         return VerificationOutcome(
             result=result,

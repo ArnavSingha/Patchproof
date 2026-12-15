@@ -204,6 +204,7 @@ class ComparativeRunner:
         allow_test_edits: bool = False,
         baseline_ref: str = "HEAD",
         coverage_tolerance: float | None = None,
+        parallel: bool = False,
     ) -> ComparativeExecutionResult:
         """Execute baseline and patched container runs, isolating workspaces and verifying.
 
@@ -363,111 +364,186 @@ class ComparativeRunner:
             # Ensure UID 10001 inside Linux containers can traverse/read baseline staging
             _ensure_container_readable(baseline_staging)
 
-            # Step 3: Execute baseline test container
             baseline_config = config.model_copy(
                 update={"host_repo_path": str(baseline_staging), "environment": guarded_env}
             )
-            try:
-                base_raw = self.runner.run(baseline_config)
-            except UnsupportedDockerEngineError as err:
-                dummy_res = ExecutionResult(
-                    exit_code=1,
-                    stderr=str(err),
-                    duration_seconds=0.0,
-                    failure_reason=SandboxFailureReason.UNSUPPORTED_ENGINE,
-                )
-                return ComparativeExecutionResult(
-                    baseline_result=dummy_res,
-                    patched_result=dummy_res,
-                    verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
-                    summary=f"Infrastructure failure: Unsupported Docker engine ({err})",
-                )
-            except DockerUnavailableError as err:
-                dummy_res = ExecutionResult(
-                    exit_code=1,
-                    stderr=str(err),
-                    duration_seconds=0.0,
-                    failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
-                )
-                return ComparativeExecutionResult(
-                    baseline_result=dummy_res,
-                    patched_result=dummy_res,
-                    verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
-                    summary=f"Infrastructure failure: Docker daemon is unavailable ({err})",
-                )
-
-            active_parser = self._custom_parser or select_parser(config.entrypoint_command)
-
-            base_report = active_parser.parse(
-                stdout=base_raw.stdout,
-                stderr=base_raw.stderr,
-                exit_code=base_raw.exit_code,
-                duration_seconds=base_raw.duration_seconds,
-            )
-            baseline_result = base_raw.model_copy(update={"test_report": base_report})
-
-            # Early abort only if baseline execution suffered infrastructure or collection failure
-            if (
-                baseline_result.failure_reason in BASELINE_INFRASTRUCTURE_FAILURES
-                or base_report.collection_failed
-            ):
-                return self.classifier.classify(baseline_result, baseline_result)
-
-            # Step 4: Apply patch to patched staging workspace
-            try:
-                apply_patch(canonical_patch, patched_staging)
-            except (PatchApplicationError, SandboxSecurityError) as err:
-                synthetic_patched = ExecutionResult(
-                    exit_code=1,
-                    stderr=f"Patch application failed: {err}",
-                    duration_seconds=0.0,
-                    failure_reason=SandboxFailureReason.SETUP_ERROR,
-                )
-                return self.classifier.classify(baseline_result, synthetic_patched)
-
-            # Ensure UID 10001 inside Linux containers can traverse/read patched staging
-            _ensure_container_readable(patched_staging)
-
-            # Step 5: Execute patched test container
             patched_config = config.model_copy(
                 update={"host_repo_path": str(patched_staging), "environment": guarded_env}
             )
-            try:
-                patched_raw = self.runner.run(patched_config)
-            except UnsupportedDockerEngineError as err:
-                dummy_res = ExecutionResult(
-                    exit_code=1,
-                    stderr=str(err),
-                    duration_seconds=0.0,
-                    failure_reason=SandboxFailureReason.UNSUPPORTED_ENGINE,
-                )
-                return ComparativeExecutionResult(
-                    baseline_result=baseline_result,
-                    patched_result=dummy_res,
-                    verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
-                    summary=f"Patched run infrastructure failure: Unsupported engine ({err})",
-                )
-            except DockerUnavailableError as err:
-                dummy_res = ExecutionResult(
-                    exit_code=1,
-                    stderr=str(err),
-                    duration_seconds=0.0,
-                    failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
-                )
-                return ComparativeExecutionResult(
-                    baseline_result=baseline_result,
-                    patched_result=dummy_res,
-                    verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
-                    summary=f"Patched run infrastructure failure: Docker unavailable ({err})",
-                )
+            active_parser = self._custom_parser or select_parser(config.entrypoint_command)
 
-            patch_report = active_parser.parse(
-                stdout=patched_raw.stdout,
-                stderr=patched_raw.stderr,
-                exit_code=patched_raw.exit_code,
-                duration_seconds=patched_raw.duration_seconds,
-            )
-            patched_result = patched_raw.model_copy(update={"test_report": patch_report})
+            if parallel:
+                patch_apply_err: str | None = None
+                try:
+                    apply_patch(canonical_patch, patched_staging)
+                    _ensure_container_readable(patched_staging)
+                except (PatchApplicationError, SandboxSecurityError) as err:
+                    patch_apply_err = f"Patch application failed: {err}"
+
+                try:
+                    if patch_apply_err is not None:
+                        base_raw = self.runner.run(baseline_config)
+                        patched_raw = ExecutionResult(
+                            exit_code=1,
+                            stderr=patch_apply_err,
+                            duration_seconds=0.0,
+                            failure_reason=SandboxFailureReason.SETUP_ERROR,
+                        )
+                    else:
+                        with ThreadPoolExecutor(max_workers=2) as run_executor:
+                            fut_base_run = run_executor.submit(self.runner.run, baseline_config)
+                            fut_patch_run = run_executor.submit(self.runner.run, patched_config)
+                            base_raw = fut_base_run.result()
+                            patched_raw = fut_patch_run.result()
+                except UnsupportedDockerEngineError as err:
+                    dummy_res = ExecutionResult(
+                        exit_code=1,
+                        stderr=str(err),
+                        duration_seconds=0.0,
+                        failure_reason=SandboxFailureReason.UNSUPPORTED_ENGINE,
+                    )
+                    return ComparativeExecutionResult(
+                        baseline_result=dummy_res,
+                        patched_result=dummy_res,
+                        verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                        summary=f"Infrastructure failure: Unsupported Docker engine ({err})",
+                    )
+                except DockerUnavailableError as err:
+                    dummy_res = ExecutionResult(
+                        exit_code=1,
+                        stderr=str(err),
+                        duration_seconds=0.0,
+                        failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
+                    )
+                    return ComparativeExecutionResult(
+                        baseline_result=dummy_res,
+                        patched_result=dummy_res,
+                        verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                        summary=f"Infrastructure failure: Docker daemon is unavailable ({err})",
+                    )
+
+                base_report = active_parser.parse(
+                    stdout=base_raw.stdout,
+                    stderr=base_raw.stderr,
+                    exit_code=base_raw.exit_code,
+                    duration_seconds=base_raw.duration_seconds,
+                )
+                baseline_result = base_raw.model_copy(update={"test_report": base_report})
+
+                if (
+                    baseline_result.failure_reason in BASELINE_INFRASTRUCTURE_FAILURES
+                    or base_report.collection_failed
+                ):
+                    return self.classifier.classify(baseline_result, baseline_result)
+
+                if patch_apply_err is not None:
+                    return self.classifier.classify(baseline_result, patched_raw)
+
+                patch_report = active_parser.parse(
+                    stdout=patched_raw.stdout,
+                    stderr=patched_raw.stderr,
+                    exit_code=patched_raw.exit_code,
+                    duration_seconds=patched_raw.duration_seconds,
+                )
+                patched_result = patched_raw.model_copy(update={"test_report": patch_report})
+            else:
+                # Step 3: Execute baseline test container
+                try:
+                    base_raw = self.runner.run(baseline_config)
+                except UnsupportedDockerEngineError as err:
+                    dummy_res = ExecutionResult(
+                        exit_code=1,
+                        stderr=str(err),
+                        duration_seconds=0.0,
+                        failure_reason=SandboxFailureReason.UNSUPPORTED_ENGINE,
+                    )
+                    return ComparativeExecutionResult(
+                        baseline_result=dummy_res,
+                        patched_result=dummy_res,
+                        verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                        summary=f"Infrastructure failure: Unsupported Docker engine ({err})",
+                    )
+                except DockerUnavailableError as err:
+                    dummy_res = ExecutionResult(
+                        exit_code=1,
+                        stderr=str(err),
+                        duration_seconds=0.0,
+                        failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
+                    )
+                    return ComparativeExecutionResult(
+                        baseline_result=dummy_res,
+                        patched_result=dummy_res,
+                        verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                        summary=f"Infrastructure failure: Docker daemon is unavailable ({err})",
+                    )
+
+                base_report = active_parser.parse(
+                    stdout=base_raw.stdout,
+                    stderr=base_raw.stderr,
+                    exit_code=base_raw.exit_code,
+                    duration_seconds=base_raw.duration_seconds,
+                )
+                baseline_result = base_raw.model_copy(update={"test_report": base_report})
+
+                # Early abort only if baseline suffered infrastructure or collection failure
+                if (
+                    baseline_result.failure_reason in BASELINE_INFRASTRUCTURE_FAILURES
+                    or base_report.collection_failed
+                ):
+                    return self.classifier.classify(baseline_result, baseline_result)
+
+                # Step 4: Apply patch to patched staging workspace
+                try:
+                    apply_patch(canonical_patch, patched_staging)
+                except (PatchApplicationError, SandboxSecurityError) as err:
+                    synthetic_patched = ExecutionResult(
+                        exit_code=1,
+                        stderr=f"Patch application failed: {err}",
+                        duration_seconds=0.0,
+                        failure_reason=SandboxFailureReason.SETUP_ERROR,
+                    )
+                    return self.classifier.classify(baseline_result, synthetic_patched)
+
+                # Ensure UID 10001 inside Linux containers can traverse/read patched staging
+                _ensure_container_readable(patched_staging)
+
+                # Step 5: Execute patched test container
+                try:
+                    patched_raw = self.runner.run(patched_config)
+                except UnsupportedDockerEngineError as err:
+                    dummy_res = ExecutionResult(
+                        exit_code=1,
+                        stderr=str(err),
+                        duration_seconds=0.0,
+                        failure_reason=SandboxFailureReason.UNSUPPORTED_ENGINE,
+                    )
+                    return ComparativeExecutionResult(
+                        baseline_result=baseline_result,
+                        patched_result=dummy_res,
+                        verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                        summary=f"Patched run infrastructure failure: Unsupported engine ({err})",
+                    )
+                except DockerUnavailableError as err:
+                    dummy_res = ExecutionResult(
+                        exit_code=1,
+                        stderr=str(err),
+                        duration_seconds=0.0,
+                        failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
+                    )
+                    return ComparativeExecutionResult(
+                        baseline_result=baseline_result,
+                        patched_result=dummy_res,
+                        verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                        summary=f"Patched run infrastructure failure: Docker unavailable ({err})",
+                    )
+
+                patch_report = active_parser.parse(
+                    stdout=patched_raw.stdout,
+                    stderr=patched_raw.stderr,
+                    exit_code=patched_raw.exit_code,
+                    duration_seconds=patched_raw.duration_seconds,
+                )
+                patched_result = patched_raw.model_copy(update={"test_report": patch_report})
 
             # Step 6: Reconcile and classify results
             initial_result = self.classifier.classify(
