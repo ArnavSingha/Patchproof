@@ -404,3 +404,23 @@ class TestSystemDoctor:
         assert res.passed is False
         assert "docker pull custom-rust:1.77" in (res.remediation or "")
         assert "setup-runner" not in (res.remediation or "")
+
+    @patch("patchproof.sandbox.setup_runner.build_runner_image")
+    @patch.object(SystemDoctor, "check_runner_image_exists", return_value=(MagicMock(), False))
+    @patch.object(
+        SystemDoctor,
+        "check_docker_daemon",
+        side_effect=[(MagicMock(), False), (MagicMock(), True)],
+    )
+    def test_auto_remediate_retries_transient_daemon_cold_start(
+        self,
+        mock_daemon: MagicMock,
+        mock_exists: MagicMock,
+        mock_build: MagicMock,
+    ) -> None:
+        doctor = SystemDoctor()
+        actions = doctor.auto_remediate("patchproof-runner-python:3.11")
+        assert mock_daemon.call_count == 2
+        mock_build.assert_called_once_with(image_tag="patchproof-runner-python:3.11")
+        assert len(actions) == 1
+        assert "Successfully built default runner" in actions[0]

@@ -98,7 +98,7 @@ runs:
       env:
         INPUT_IMAGE: ${{ inputs.image }}
       run: |
-        DOCTOR_ARGS=("doctor" "--fix")
+        DOCTOR_ARGS=("doctor" "--fix" "--timeout" "15")
         if [ -n "$INPUT_IMAGE" ]; then
           DOCTOR_ARGS+=("--image" "$INPUT_IMAGE")
         fi

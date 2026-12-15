@@ -499,6 +499,8 @@ class SystemDoctor:
         actions: list[str] = []
         _, daemon_active = self.check_docker_daemon()
         if not daemon_active:
+            _, daemon_active = self.check_docker_daemon()
+        if not daemon_active:
             actions.append("Docker daemon is offline; cannot auto-remediate container image.")
             return actions
 
