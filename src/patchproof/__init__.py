@@ -22,7 +22,7 @@ from patchproof.models.patch import (
     PatchType,
 )
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "ASTAnalysisReport",

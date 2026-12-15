@@ -1,14 +1,21 @@
-# PatchProof Release Readiness Review: v0.5.0
+# PatchProof Release Readiness Review: v0.6.0
 
-**Milestone:** Enterprise Supply-Chain, Polyglot Verification, Multi-Algorithm SBFL & Coverage Gating  
-**Release Target:** PatchProof Core v0.5.0  
-**Status:** **READY FOR RELEASE SIGN-OFF (LINUX CI VALIDATED)**  
-**Audit Review Date:** December 14, 2026  
+**Milestone:** Security Hardening, Unified Orchestration, Streaming Staging & Polyglot Parity  
+**Release Target:** PatchProof Core v0.6.0  
+**Status:** **READY FOR RELEASE SIGN-OFF (LINUX CI + DOCKER SMOKE VALIDATED)**  
+**Audit Review Date:** December 15, 2026  
 **Security Posture:** Zero-Trust Hermetic Verification & Cryptographic Provenance  
 
 ---
 
 ## 1. Executive Summary & Architectural Scope
+
+### v0.6.0 Additions (Security Hardening, Architecture & Polyglot Parity)
+- Fail-closed Ed25519 certificate verification (`allow_embedded_key=False` by default), deduplicated DSSE signing, real `git rev-parse HEAD` `base_commit`, and fail-closed `--private-key` CLI handling.
+- Read-only `/workspace` staging mounts (with clean `.git` tmpfs handling on Linux `runc`), per-run nonce-authenticated runtime assertion guard, Python-only guard gating, and MCP server workspace allowlist + timeout bounds + `allow_test_edits` prohibition.
+- Unified `VerificationService` (`src/patchproof/core/verification_service.py`) shared across CLI and MCP, plus `cli.py` modular split (`cli_parser.py` & `cli_formatting.py`).
+- O(1)-memory streaming `export_git_tree()` with symlink/hardlink escape validation, `DockerPreflight` 30s TTL caching, and `ContainerRunner.cleanup_stale_containers()`.
+- Polyglot test output parsers (`GoTestOutputParser`, `CargoTestOutputParser`, `NodeTestOutputParser`) + `select_parser()` routing + `CI / docker-smoke` real-Docker E2E gate.
 
 ### v0.4.0–v0.5.0 Additions
 - Automatic cached Python dependency runner images (`DEFER-1`, `--no-auto-deps`)
