@@ -202,6 +202,8 @@ def test_windows_parent_and_grandchild_killed_within_bounded_timeout(
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object kill-on-close test")
 def test_windows_job_object_kill_on_close(tmp_path: pathlib.Path) -> None:
     """Closing a KILL_ON_JOB_CLOSE Job Object handle terminates its assigned child."""
+    if sys.platform != "win32":
+        raise AssertionError("Windows-only test executed on non-Windows platform")
     import ctypes
     import ctypes.wintypes as wt
 
@@ -325,6 +327,8 @@ def test_explicit_opt_out_permits_degraded_fallback_and_reports_accurately(
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows handle-whitelist test")
 def test_windows_handle_list_prevents_unlisted_handle_leak(tmp_path: pathlib.Path) -> None:
     """An inheritable handle NOT in PROC_THREAD_ATTRIBUTE_HANDLE_LIST must not leak."""
+    if sys.platform != "win32":
+        raise AssertionError("Windows-only test executed on non-Windows platform")
     import ctypes.wintypes as wt
     import msvcrt
     import os

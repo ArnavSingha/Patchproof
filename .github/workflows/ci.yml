@@ -69,6 +69,9 @@ jobs:
     env:
       PATCHPROOF_CI_STRICT_PLATFORM_TESTS: "1"
     steps:
+      - name: Disable CRLF conversion before checkout (preserve LF checksums)
+        run: git config --global core.autocrlf false
+
       - name: Checkout code
         uses: actions/checkout@v5
 
@@ -128,7 +131,7 @@ jobs:
         run: patchproof setup-runner --quiet
 
       - name: Verify Docker readiness
-        run: patchproof doctor
+        run: patchproof doctor --timeout 30
 
       - name: Run real Docker E2E integration tests
         run: pytest tests/integration/ -q

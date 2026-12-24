@@ -700,8 +700,11 @@ def _run_posix(
         timed_out = True
         cleanup_start = time.monotonic()
         try:
-            pgid = os.getpgid(proc.pid)  # type: ignore[attr-defined]
-            os.killpg(pgid, signal.SIGKILL)  # type: ignore[attr-defined]
+            if sys.platform != "win32":
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGKILL)
+            else:
+                proc.kill()
         except OSError:
             proc.kill()
         try:
