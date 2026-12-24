@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
@@ -53,6 +53,62 @@ jobs:
 
       - name: Run Pytest Suite
         run: pytest -q
+
+  cross-platform-portability:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.13"
+    env:
+      PATCHPROOF_CI_STRICT_PLATFORM_TESTS: "1"
+    steps:
+      - name: Disable CRLF conversion before checkout (preserve LF checksums)
+        run: git config --global core.autocrlf false
+
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Verify frozen TASK-010 checksums (read-only)
+        shell: python
+        run: |
+          import hashlib, pathlib, sys
+          expected = {
+              "scripts/skill_evolution.py": "b1e7b880c08c4d110047c8731eeb398c8376016997b7446b818fc76f22441208",
+              "tests/unit/test_skill_evolution.py": "1e8a408546502ef3f210c4b06cbb9dce9fc2da7650902bda24d913bc5e51ba45",
+          }
+          for path_str, exp in expected.items():
+              actual = hashlib.sha256(pathlib.Path(path_str).read_bytes()).hexdigest()
+              if actual != exp:
+                  print(f"TASK-010 CHECKSUM MISMATCH: {path_str}: {actual} != {exp}")
+                  sys.exit(1)
+          print("TASK-010 frozen checksums verified.")
+
+      - name: Lint portability scripts and tests
+        run: ruff check scripts/process_safety.py scripts/engineering_memory.py scripts/skill_evolution.py tests/unit/test_process_safety.py tests/unit/test_engineering_memory.py tests/unit/test_cross_platform_portability.py
+
+      - name: Strict type-check portability scripts and tests
+        run: mypy --strict --explicit-package-bases scripts/process_safety.py scripts/engineering_memory.py scripts/skill_evolution.py tests/unit/test_process_safety.py tests/unit/test_engineering_memory.py tests/unit/test_cross_platform_portability.py
+
+      - name: Run cross-platform portability and safety tests
+        run: pytest -vv -rs tests/unit/test_cross_platform_portability.py tests/unit/test_process_safety.py tests/unit/test_engineering_memory.py tests/unit/test_skill_evolution.py
 
   docker-smoke:
     runs-on: ubuntu-latest
@@ -75,7 +131,7 @@ jobs:
         run: patchproof setup-runner --quiet
 
       - name: Verify Docker readiness
-        run: patchproof doctor
+        run: patchproof doctor --timeout 30
 
       - name: Run real Docker E2E integration tests
         run: pytest tests/integration/ -q
