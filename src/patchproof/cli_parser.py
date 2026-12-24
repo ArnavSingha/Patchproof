@@ -174,6 +174,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run baseline and patched test containers concurrently to reduce verification latency",
     )
+    verify_parser.add_argument(
+        "--python-hash-seed",
+        type=int,
+        default=None,
+        metavar="SEED",
+        help=(
+            "Optional exact integer PYTHONHASHSEED (0-4294967295) applied identically "
+            "to baseline and patched Docker executions"
+        ),
+    )
 
     setup_runner_parser = subparsers.add_parser(
         "setup-runner",

@@ -30,6 +30,7 @@ ALLOWLISTED_EXACT_VARS = {
     "PYTHONUNBUFFERED",
     "PYTHONDONTWRITEBYTECODE",
     "PYTHONPATH",
+    "PYTHONHASHSEED",
     "CI",
     "TERM",
 }
@@ -231,7 +232,7 @@ class ContainerEnvironment(BaseModel):
     @field_validator("env_vars")
     @classmethod
     def _validate_env_vars(cls, v: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
-        for key, _ in v:
+        for key, val in v:
             key_upper = key.upper()
             for pattern in DISALLOWED_ENV_PATTERNS:
                 if pattern in key_upper:
@@ -245,6 +246,17 @@ class ContainerEnvironment(BaseModel):
                     f"Environment variable '{key}' violates credential isolation policy "
                     "(not in allowlist)"
                 )
+            if key == "PYTHONHASHSEED":
+                stripped = val.lstrip("0") or "0"
+                if (
+                    not (val.isascii() and val.isdigit())
+                    or len(stripped) > 10
+                    or int(stripped) > 4_294_967_295
+                ):
+                    raise SandboxSecurityError(
+                        "Environment variable 'PYTHONHASHSEED' must be an ASCII decimal "
+                        f"integer in [0, 4294967295], got {val!r}"
+                    )
         return v
 
     def as_dict(self) -> dict[str, str]:

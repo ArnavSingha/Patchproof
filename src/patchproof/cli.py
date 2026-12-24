@@ -592,21 +592,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     # 4. Execute unified comparative verification service
     service = VerificationService(runner=ComparativeRunner())
     baseline_ref = "HEAD~1" if getattr(args, "head", False) else "HEAD"
-    request = VerificationRequest(
-        repo_path=repo_path,
-        patch_content=patch_content,
-        image=args.image,
-        test_command=args.test_command,
-        timeout_seconds=args.timeout,
-        slice_tests=args.slice_tests,
-        disambiguate_flakes=args.disambiguate_flakes,
-        allow_test_edits=args.allow_test_edits,
-        baseline_ref=baseline_ref,
-        coverage_tolerance=args.coverage_tolerance,
-        auto_deps=not getattr(args, "no_auto_deps", False),
-        parallel=getattr(args, "parallel", False),
-    )
     try:
+        request = VerificationRequest(
+            repo_path=repo_path,
+            patch_content=patch_content,
+            image=args.image,
+            test_command=args.test_command,
+            timeout_seconds=args.timeout,
+            slice_tests=args.slice_tests,
+            disambiguate_flakes=args.disambiguate_flakes,
+            allow_test_edits=args.allow_test_edits,
+            baseline_ref=baseline_ref,
+            coverage_tolerance=args.coverage_tolerance,
+            auto_deps=not getattr(args, "no_auto_deps", False),
+            parallel=getattr(args, "parallel", False),
+            python_hash_seed=getattr(args, "python_hash_seed", None),
+        )
         outcome = service.verify(request)
     except VerificationConfigurationError as err:
         sys.stderr.write(f"patchproof: error: {err}\n")
@@ -633,6 +634,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if outcome.used_cached_dep_image and not args.json:
         sys.stderr.write(
             f"patchproof: using cached dependency runner '{outcome.resolved_image}'\n"
+        )
+    if outcome.python_hash_seed is not None and not args.json:
+        sys.stderr.write(
+            f"patchproof: deterministic PYTHONHASHSEED={outcome.python_hash_seed}\n"
         )
     result = outcome.result
 
@@ -756,14 +761,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stderr.write(f"patchproof: error: failed to write SVG badge: {err}\n")
 
     if args.json:
-        sys.stdout.write(
-            format_json_report(
-                result,
-                patch_content=patch_content,
-                sbfl_algorithm=args.sbfl_algorithm,
-            )
-            + "\n"
+        json_str = format_json_report(
+            result,
+            patch_content=patch_content,
+            sbfl_algorithm=args.sbfl_algorithm,
         )
+        if outcome.python_hash_seed is not None:
+            payload = json.loads(json_str)
+            payload["python_hash_seed"] = outcome.python_hash_seed
+            json_str = json.dumps(payload, indent=2)
+        sys.stdout.write(json_str + "\n")
     else:
         sys.stdout.write(format_terminal_report(result, verbose=args.verbose) + "\n")
 

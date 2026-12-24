@@ -12,6 +12,7 @@ from patchproof.core.applier import apply_patch
 from patchproof.exceptions import SandboxSecurityError
 from patchproof.models.sandbox import (
     ContainerConfig,
+    ContainerEnvironment,
     ExecutionResult,
     PatchVerdict,
     RegressionClassification,
@@ -540,3 +541,76 @@ class TestComparativeIntegration:
 
         assert result.verdict == PatchVerdict.INFRASTRUCTURE_FAILURE
         assert result.baseline_result.failure_reason == SandboxFailureReason.UNSUPPORTED_ENGINE
+
+
+class TestPythonHashSeedPropagation:
+    """Verify PYTHONHASHSEED propagates identically to baseline and patched containers."""
+
+    @patch("patchproof.sandbox.comparative.apply_patch")
+    @pytest.mark.parametrize("parallel_mode", [False, True])
+    @pytest.mark.parametrize(
+        ("initial_env", "expected_seed"),
+        [
+            ((), None),
+            ((("PYTHONHASHSEED", "999"), ("CI", "true")), "999"),
+            ((("PYTHONHASHSEED", "42"), ("CI", "true")), "42"),
+            ((("PYTHONHASHSEED", "0"),), "0"),
+        ],
+    )
+    def test_environment_and_runtime_guard_preserved_identically(
+        self,
+        mock_apply: MagicMock,
+        repo_dir: pathlib.Path,
+        parallel_mode: bool,
+        initial_env: tuple[tuple[str, str], ...],
+        expected_seed: str | None,
+    ) -> None:
+        config = ContainerConfig(
+            host_repo_path=str(repo_dir),
+            entrypoint_command=("pytest", "-q"),
+            environment=ContainerEnvironment(env_vars=initial_env),
+        )
+        patch_diff = (
+            "--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,3 @@\n"
+            " def add(a: int, b: int) -> int:\n+    # comment\n     return a + b\n"
+        )
+        mock_runner = MagicMock()
+        mock_runner.run.side_effect = [
+            ExecutionResult(
+                exit_code=0,
+                stdout="test_calc.py::test_add PASSED\n",
+                duration_seconds=0.1,
+            ),
+            ExecutionResult(
+                exit_code=0,
+                stdout="test_calc.py::test_add PASSED\n",
+                duration_seconds=0.1,
+            ),
+        ]
+        comp = ComparativeRunner(runner=mock_runner)
+        comp.run(config, patch_diff, parallel=parallel_mode)
+
+        assert mock_runner.run.call_count == 2
+        base_cfg = mock_runner.run.call_args_list[0].args[0]
+        patch_cfg = mock_runner.run.call_args_list[1].args[0]
+
+        base_env = dict(base_cfg.environment.env_vars)
+        patch_env = dict(patch_cfg.environment.env_vars)
+        assert base_env == patch_env
+        assert base_env.get("PYTHONHASHSEED") == expected_seed
+        assert "-p patchproof_runtime_guard" in base_env["PYTEST_ADDOPTS"]
+        if ("CI", "true") in initial_env:
+            assert base_env["CI"] == "true"
+
+    @pytest.mark.parametrize("valid_val", ["0", "42", "4294967295", "0" * 5000 + "42"])
+    def test_container_environment_accepts_valid_python_hash_seed(self, valid_val: str) -> None:
+        env = ContainerEnvironment(env_vars=(("PYTHONHASHSEED", valid_val),))
+        assert dict(env.env_vars)["PYTHONHASHSEED"] == valid_val
+
+    @pytest.mark.parametrize(
+        "bad_val",
+        ["-1", "4294967296", "random", "42.0", "", "9" * 5000],
+    )
+    def test_container_environment_rejects_invalid_python_hash_seed(self, bad_val: str) -> None:
+        with pytest.raises(SandboxSecurityError, match="PYTHONHASHSEED"):
+            ContainerEnvironment(env_vars=(("PYTHONHASHSEED", bad_val),))
