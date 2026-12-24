@@ -12,6 +12,7 @@ from patchproof.exceptions import SandboxSecurityError
 from patchproof.models.sandbox import (
     ComparativeExecutionResult,
     ContainerConfig,
+    ContainerEnvironment,
     ResourceLimits,
 )
 from patchproof.sandbox.comparative import ComparativeRunner
@@ -21,6 +22,22 @@ from patchproof.sandbox.setup_runner import ensure_dependency_image
 
 class VerificationConfigurationError(ValueError):
     """Raised when verification request parameters or environment configuration are invalid."""
+
+
+_MIN_PYTHON_HASH_SEED = 0
+_MAX_PYTHON_HASH_SEED = 4_294_967_295
+
+
+def _validate_python_hash_seed(seed: object) -> int | None:
+    """Validate an optional PYTHONHASHSEED as an exact int in [0, 4294967295]."""
+    if seed is None:
+        return None
+    if type(seed) is not int or seed < _MIN_PYTHON_HASH_SEED or seed > _MAX_PYTHON_HASH_SEED:
+        raise VerificationConfigurationError(
+            "python_hash_seed must be an exact int between 0 and 4294967295, "
+            f"got {seed!r}"
+        )
+    return seed
 
 
 @dataclass(frozen=True)
@@ -39,6 +56,10 @@ class VerificationRequest:
     coverage_tolerance: float | None = None
     auto_deps: bool = True
     parallel: bool = False
+    python_hash_seed: int | None = None
+
+    def __post_init__(self) -> None:
+        _validate_python_hash_seed(self.python_hash_seed)
 
 
 @dataclass(frozen=True)
@@ -51,6 +72,10 @@ class VerificationOutcome:
     sliced_test_count: int | None = None
     slice_duration_ms: float | None = None
     used_cached_dep_image: bool = False
+    python_hash_seed: int | None = None
+
+    def __post_init__(self) -> None:
+        _validate_python_hash_seed(self.python_hash_seed)
 
 
 class VerificationService:
@@ -72,6 +97,7 @@ class VerificationService:
             raise VerificationConfigurationError(
                 f"coverage tolerance must be >= 0.0, got {request.coverage_tolerance}"
             )
+        seed = _validate_python_hash_seed(request.python_hash_seed)
 
         project_profile = detect_project_stack(request.repo_path)
         if request.image is not None:
@@ -126,12 +152,16 @@ class VerificationService:
                 used_cached_dep_image = True
             resolved_image = dep_image
 
+        env_vars: tuple[tuple[str, str], ...] = (
+            (("PYTHONHASHSEED", str(seed)),) if seed is not None else ()
+        )
         try:
             config = ContainerConfig(
                 host_repo_path=str(request.repo_path),
                 image=resolved_image,
                 resources=ResourceLimits(timeout_seconds=request.timeout_seconds),
                 entrypoint_command=entrypoint_cmd,
+                environment=ContainerEnvironment(env_vars=env_vars),
             )
         except Exception as err:
             raise VerificationConfigurationError(f"configuration error: {err}") from err
@@ -157,4 +187,5 @@ class VerificationService:
             sliced_test_count=sliced_count,
             slice_duration_ms=slice_ms,
             used_cached_dep_image=used_dep_image,
+            python_hash_seed=request.python_hash_seed,
         )
