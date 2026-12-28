@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 
 from patchproof.models.sandbox import (
     TestCaseResult,
@@ -19,11 +20,23 @@ SHORT_SUMMARY_LINE_RE = re.compile(
     r"^(?P<outcome>PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)\s+(?P<name>\S+?::.*?)(?:\s+-\s+(?P<msg>.*))?$"
 )
 
+SHORT_SUMMARY_SKIPPED_LINE_RE = re.compile(
+    r"^SKIPPED\s+\[\d+\]\s+(?P<name>[^:]+:\d+)(?::\s+(?P<msg>.*))?$"
+)
+
 COLLECTION_ERROR_SIGNATURES = (
     "error collecting ",
     "error during collection",
     "errors during collection",
     "interrupted: 1 error during collection",
+)
+
+SUMMARY_FOOTER_RE = re.compile(
+    r"^(?:=+\s+)?(?P<body>\d+\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed)\b.*"
+    r"in\s+\d+(?:\.\d+)?s)(?:\s+=+)?$"
+)
+SUMMARY_COUNT_RE = re.compile(
+    r"\b(?P<count>\d+)\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed)\b"
 )
 
 OUTCOME_MAP: dict[str, TestOutcome] = {
@@ -45,6 +58,7 @@ class PytestOutputParser:
         stderr: str = "",
         exit_code: int = 0,
         duration_seconds: float = 0.0,
+        junit_xml: str | None = None,
     ) -> TestRunReport:
         """Parse pytest execution streams into an immutable TestRunReport."""
         combined_text = f"{stdout}\n{stderr}"
@@ -103,17 +117,63 @@ class PytestOutputParser:
                             duration_seconds=test_cases_map[name].duration_seconds,
                             failure_message=msg,
                         )
+                else:
+                    skip_match = SHORT_SUMMARY_SKIPPED_LINE_RE.match(line_clean)
+                    if skip_match:
+                        skip_name = skip_match.group("name").replace("\\", "/")
+                        if skip_name not in test_cases_map:
+                            test_cases_map[skip_name] = TestCaseResult(
+                                name=skip_name,
+                                outcome=TestOutcome.SKIPPED,
+                                duration_seconds=0.0,
+                                failure_message=skip_match.group("msg"),
+                            )
 
         test_cases_tuple = tuple(test_cases_map.values())
+        total_collected = len(test_cases_tuple)
+
+        if not collection_failed:
+            summary_total = self._extract_summary_total(stdout)
+            if summary_total is not None and summary_total > total_collected:
+                total_collected = summary_total
+
+        if junit_xml is not None:
+            junit_total = self._extract_junit_xml_total(junit_xml)
+            if junit_total is not None and junit_total > total_collected:
+                total_collected = junit_total
 
         return TestRunReport(
             test_cases=test_cases_tuple,
             exit_code=exit_code,
             duration_seconds=round(duration_seconds, 3),
-            total_collected=len(test_cases_tuple),
+            total_collected=total_collected,
             collection_failed=collection_failed,
             collection_error=collection_error,
         )
+
+    @staticmethod
+    def _extract_summary_total(stdout: str) -> int | None:
+        """Extract total test outcome count from the final pytest summary footer line."""
+        last_total: int | None = None
+        for line in stdout.splitlines():
+            match = SUMMARY_FOOTER_RE.match(line.strip())
+            if match:
+                body = match.group("body")
+                total = sum(int(m.group("count")) for m in SUMMARY_COUNT_RE.finditer(body))
+                last_total = total
+        return last_total
+
+    @staticmethod
+    def _extract_junit_xml_total(junit_xml: str) -> int | None:
+        """Count <testcase> elements from JUnit XML, rejecting DTD/entity declarations."""
+        upper = junit_xml.upper()
+        if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+            raise ValueError("Unsafe JUnit XML rejected: DTD/ENTITY declarations are prohibited")
+        try:
+            root = ET.fromstring(junit_xml)
+        except ET.ParseError:
+            return None
+        return sum(1 for elem in root.iter() if elem.tag == "testcase")
 
     def _detect_collection_failure(self, text: str) -> tuple[bool, str | None]:
         """Detect whether test discovery failed during the run."""
