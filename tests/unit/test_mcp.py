@@ -11,6 +11,7 @@ import pytest
 from patchproof import __version__
 from patchproof.mcp import (
     MCPServer,
+    handle_check_tool,
     handle_doctor_tool,
     handle_verify_git_tool,
     handle_verify_patch_tool,
@@ -90,6 +91,7 @@ class TestMCPServerProtocol:
         assert "patchproof_verify_patch" in tool_names
         assert "patchproof_verify_git" in tool_names
         assert "patchproof_doctor" in tool_names
+        assert "patchproof_check" in tool_names
 
     def test_unknown_method_returns_error(self) -> None:
         server = MCPServer()
@@ -350,3 +352,73 @@ def test_verify_git_tool_rejects_invalid_target(
     res = handle_verify_git_tool({"repo": str(tmp_path), "target": "evil-ref"})
     assert res.get("isError") is True
     assert "Invalid target" in res["content"][0]["text"]
+
+
+def test_check_tool_rejects_allow_test_edits_invalid_target_and_outside_repo(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """handle_check_tool must reject allow_test_edits, bad targets, and outside repos."""
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(allowed))
+
+    res_edits = handle_check_tool(
+        {"repo": str(allowed), "patch": "diff", "allow_test_edits": True}
+    )
+    assert res_edits.get("isError") is True
+
+    res_target = handle_check_tool({"repo": str(allowed), "target": "evil-ref"})
+    assert res_target.get("isError") is True
+    assert "Invalid target" in res_target["content"][0]["text"]
+
+    res_outside = handle_check_tool({"repo": str(outside), "patch": "diff"})
+    assert res_outside.get("isError") is True
+
+
+def test_check_tool_detects_secret_and_passes_clean_patch_skip_sandbox(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """handle_check_tool runs static gates cleanly and short-circuits on secret leaks."""
+    monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+    fake_tok = "ghp_" + "Q" * 40
+    bad_patch = (
+        "--- /dev/null\n"
+        "+++ b/secret.py\n"
+        "@@ -0,0 +1 @@\n"
+        f'+TOKEN = "{fake_tok}"\n'
+    )
+    res_bad = handle_check_tool(
+        {
+            "repo": str(tmp_path),
+            "patch": bad_patch,
+            "run_lint": False,
+            "run_mypy": False,
+            "skip_sandbox": True,
+        }
+    )
+    assert res_bad.get("isError") is not True
+    bad_data = json.loads(res_bad["content"][0]["text"])
+    assert bad_data["verdict"] == "rejected"
+    assert bad_data["findings"][0]["gate"] == "secrets"
+
+    clean_patch = (
+        "--- /dev/null\n"
+        "+++ b/ok.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+VALUE = 1\n"
+    )
+    res_ok = handle_check_tool(
+        {
+            "repo": str(tmp_path),
+            "patch": clean_patch,
+            "run_lint": False,
+            "run_mypy": False,
+            "skip_sandbox": True,
+        }
+    )
+    assert res_ok.get("isError") is not True
+    ok_data = json.loads(res_ok["content"][0]["text"])
+    assert ok_data["verdict"] == "accepted"
+    assert "sandbox" in ok_data["gates_skipped"]
