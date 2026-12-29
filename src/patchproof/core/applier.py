@@ -5,7 +5,7 @@ from __future__ import annotations
 import pathlib
 from collections.abc import Sequence
 
-from patchproof.core.normalizer import parse_patch
+from patchproof.core.normalizer import _clean_path, parse_patch
 from patchproof.core.search_replace import SEARCH_START, parse_search_replace
 from patchproof.exceptions import (
     InvalidPatchFormatError,
@@ -153,6 +153,33 @@ def apply_patch(
                 updated_lines = _apply_hunks_to_lines(lines, delta.hunks, delta.path)
                 new_content = "\n".join(updated_lines) + ("\n" if updated_lines else "")
                 target_file.write_text(new_content, encoding="utf-8")
+
+            modified_paths.append(delta.path)
+
+        elif delta.change_type == ChangeType.RENAME:
+            if not delta.old_path:
+                raise PatchApplicationError(
+                    f"Rename delta missing source path for destination: {delta.path}"
+                )
+            old_rel = _clean_path(delta.old_path)
+            source_file = _resolve_and_validate_path(target_base, old_rel)
+            if not source_file.exists():
+                raise PatchApplicationError(f"Source file to rename does not exist: {old_rel}")
+            if target_file != source_file and target_file.exists():
+                raise PatchApplicationError(
+                    f"Cannot rename '{old_rel}' onto existing file: {delta.path}"
+                )
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            if delta.hunks:
+                content = source_file.read_text(encoding="utf-8")
+                lines = content.splitlines(keepends=False)
+                updated_lines = _apply_hunks_to_lines(lines, delta.hunks, delta.path)
+                new_content = "\n".join(updated_lines) + ("\n" if updated_lines else "")
+                target_file.write_text(new_content, encoding="utf-8")
+                if source_file != target_file:
+                    source_file.unlink()
+            elif source_file != target_file:
+                source_file.replace(target_file)
 
             modified_paths.append(delta.path)
 

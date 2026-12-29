@@ -318,7 +318,7 @@ rename to new_name.py
     assert patch.total_files == 1
     delta = patch.file_deltas[0]
     assert delta.path == "new_name.py"
-    assert delta.change_type == ChangeType.MODIFY
+    assert delta.change_type == ChangeType.RENAME
     assert delta.old_path == "old_name.py"
     assert delta.new_path == "new_name.py"
     assert len(delta.hunks) == 0

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from patchproof.core.applier import apply_patch
 from patchproof.core.git_provider import is_git_repository
+from patchproof.core.normalizer import _clean_path
 from patchproof.exceptions import SandboxSecurityError
 from patchproof.models.patch import CanonicalPatch, ChangeType, FileDelta
 
@@ -496,7 +497,29 @@ def audit_patch_integrity(
                                 )
             continue
 
-        if not is_test_file(delta.path):
+        old_rel_check = (
+            _clean_path(delta.old_path)
+            if delta.change_type == ChangeType.RENAME and delta.old_path
+            else None
+        )
+        new_is_test = is_test_file(delta.path)
+        old_is_test = bool(old_rel_check and is_test_file(old_rel_check))
+        if not new_is_test and not old_is_test:
+            continue
+
+        # Renaming a test file to a non-test path hides it from test discovery
+        if delta.change_type == ChangeType.RENAME and old_is_test and not new_is_test:
+            total_tests_deleted += 1
+            all_violations.append(
+                TamperingViolation(
+                    violation_type=TamperingViolationType.TEST_FILE_DELETED,
+                    file_path=delta.path,
+                    details=(
+                        f"Test file '{old_rel_check}' was renamed to non-test path "
+                        f"'{delta.path}'"
+                    ),
+                )
+            )
             continue
 
         # Check for whole test file deletion
@@ -526,8 +549,9 @@ def audit_patch_integrity(
             total_tests_suppressed += t_supp
             continue
 
-        # For modifications to existing test files
-        original_text = _read_baseline_test_text(root_path, delta.path, baseline_ref)
+        # For modifications or renames of existing test files
+        read_rel = old_rel_check or delta.path
+        original_text = _read_baseline_test_text(root_path, read_rel, baseline_ref)
         if original_text is None:
             # If allow_test_edits is False and patch creates or edits test file, flag violation
             if not allow_test_edits:
@@ -544,9 +568,10 @@ def audit_patch_integrity(
         import tempfile
         with tempfile.TemporaryDirectory(prefix="patchproof-anticheat-") as tmp_dir:
             tmp_root = pathlib.Path(tmp_dir).resolve()
+            tmp_src = _resolve_safe_subpath(tmp_root, read_rel)
+            tmp_src.parent.mkdir(parents=True, exist_ok=True)
+            tmp_src.write_text(original_text, encoding="utf-8")
             tmp_file = _resolve_safe_subpath(tmp_root, delta.path)
-            tmp_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp_file.write_text(original_text, encoding="utf-8")
 
             single_file_patch = CanonicalPatch(
                 patch_type=patch.patch_type,
