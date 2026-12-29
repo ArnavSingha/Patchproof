@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import subprocess
 import tarfile
 
@@ -107,11 +108,14 @@ def export_git_tree(
     Raises:
         SandboxSecurityError: If tar archive or subtree contains path traversal sequences.
     """
+    if not ref or ref.startswith("-") or re.search(r"[\s\x00-\x1f\x7f]", ref):
+        raise SandboxSecurityError(f"Invalid or unsafe git revision reference: {ref!r}")
+
     resolved_repo = pathlib.Path(repo_path).resolve()
     dest_root = pathlib.Path(dest_dir).resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
 
-    archive_cmd = ["git", "archive", ref]
+    archive_cmd = ["git", "archive", ref, "--"]
     if subtree:
         clean_sub = subtree.replace("\\", "/").strip("/")
         if ".." in clean_sub or clean_sub.startswith("/"):
@@ -233,6 +237,37 @@ def get_uncommitted_diff(
 
     if not diff_text or not diff_text.strip():
         raise NoChangesDetectedError(f"No uncommitted changes detected in repository: {resolved}")
+
+    return diff_text
+
+
+def get_staged_diff(repo_path: pathlib.Path | str) -> str:
+    """Capture staged changes in the Git index (`git diff --cached`).
+
+    Raises:
+        GitRepositoryError: If path is not a git repository or git command fails.
+        NoChangesDetectedError: If no staged changes are present.
+    """
+    resolved = pathlib.Path(repo_path).resolve()
+    if not is_git_repository(resolved):
+        raise GitRepositoryError(f"Target path is not a Git repository: {resolved}")
+
+    res = subprocess.run(
+        ["git", "diff", "--cached", "--binary"],
+        cwd=str(resolved),
+        capture_output=True,
+        text=True,
+        shell=False,
+        close_fds=True,
+        timeout=GIT_COMMAND_TIMEOUT_SECONDS,
+    )
+    if res.returncode != 0:
+        err_msg = res.stderr.strip() or f"exit code {res.returncode}"
+        raise GitRepositoryError(f"Failed to capture staged git diff: {err_msg}")
+
+    diff_text = res.stdout
+    if not diff_text or not diff_text.strip():
+        raise NoChangesDetectedError(f"No staged changes detected in repository: {resolved}")
 
     return diff_text
 

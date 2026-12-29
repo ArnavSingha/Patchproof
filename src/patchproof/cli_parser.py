@@ -525,4 +525,82 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Output final result as JSON"
     )
 
+    check_parser = subparsers.add_parser(
+        "check",
+        help="Run unified trust gate (secrets, diff-scoped ruff/mypy, anti-cheat, Docker sandbox)",
+    )
+    check_parser.add_argument(
+        "patch",
+        nargs="?",
+        default=None,
+        help="Path to patch file, or '-' for stdin",
+    )
+    check_parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="Check only staged changes (`git diff --cached`)",
+    )
+    check_parser.add_argument(
+        "--git",
+        action="store_true",
+        help="Check uncommitted working tree changes",
+    )
+    check_parser.add_argument(
+        "--head",
+        action="store_true",
+        help="Check latest HEAD commit diff",
+    )
+    check_parser.add_argument("--repo", default=".", help="Repository root path")
+    check_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="Per-run sandbox timeout in seconds (default: 120.0)",
+    )
+    check_parser.add_argument(
+        "--no-slice",
+        action="store_true",
+        help="Disable predictive AST test slicing",
+    )
+    check_parser.add_argument(
+        "--no-lint",
+        action="store_true",
+        help="Skip diff-scoped ruff check",
+    )
+    check_parser.add_argument(
+        "--no-mypy",
+        action="store_true",
+        help="Skip diff-scoped mypy check",
+    )
+    check_parser.add_argument(
+        "--no-secrets",
+        action="store_true",
+        help="Skip added-line secret scan",
+    )
+    check_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail if optional static tools (ruff/mypy) are unavailable",
+    )
+    check_parser.add_argument(
+        "--allow-test-edits",
+        action="store_true",
+        help="Allow test edits without triggering anti-cheat alerts",
+    )
+    check_parser.add_argument(
+        "--skip-sandbox",
+        action="store_true",
+        help="Run static gates only without launching Docker sandbox",
+    )
+    check_parser.add_argument(
+        "--cert",
+        default=None,
+        help="Write Proof-of-Patch certificate JSON to path when sandbox runs",
+    )
+    check_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output unified check report as JSON",
+    )
+
     return parser

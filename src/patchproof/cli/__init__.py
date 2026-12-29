@@ -23,11 +23,13 @@ from patchproof.cli.commands_admin import (
     handle_verify_attestation,
     handle_verify_cert,
 )
+from patchproof.cli.commands_check import handle_check
 from patchproof.cli.commands_verify import handle_factory, handle_heal, handle_verify
 from patchproof.cli_formatting import format_json_report, format_terminal_report
 from patchproof.cli_parser import PatchProofArgumentParser, build_parser
 from patchproof.core.git_provider import (
     get_head_diff,
+    get_staged_diff,
     get_uncommitted_diff,
     install_pre_commit_hook,
 )
@@ -51,6 +53,7 @@ __all__ = [
     "format_json_report",
     "format_terminal_report",
     "get_head_diff",
+    "get_staged_diff",
     "get_uncommitted_diff",
     "install_pre_commit_hook",
     "main",
@@ -96,6 +99,7 @@ COMMAND_HANDLERS: dict[str, CommandHandler] = {
     "heal": handle_heal,
     "factory": handle_factory,
     "verify": handle_verify,
+    "check": handle_check,
 }
 
 
