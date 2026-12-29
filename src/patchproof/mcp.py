@@ -16,7 +16,8 @@ import sys
 from typing import Any
 
 from patchproof import __version__
-from patchproof.core.git_provider import get_head_diff, get_uncommitted_diff
+from patchproof.core.check_service import run_patchproof_check
+from patchproof.core.git_provider import get_head_diff, get_staged_diff, get_uncommitted_diff
 from patchproof.core.healer import AutonomousHealer
 from patchproof.core.normalizer import parse_patch
 from patchproof.core.verification_service import (
@@ -167,6 +168,66 @@ TOOLS_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "number",
                     "description": "Execution timeout per run in seconds (default: 15.0).",
                     "default": 15.0,
+                },
+            },
+        },
+    },
+    {
+        "name": "patchproof_check",
+        "description": (
+            "Run the unified PatchProof trust gate (added-line secret scan, diff-scoped "
+            "ruff/mypy, AST anti-cheat, and zero-network Docker differential verification) "
+            "on a patch or Git target. Returns structured verdict and findings."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "patch": {
+                    "type": "string",
+                    "description": "Optional unified diff to check (overrides target).",
+                },
+                "repo": {
+                    "type": "string",
+                    "description": "Path to target repository on host (default: .).",
+                    "default": ".",
+                },
+                "target": {
+                    "type": "string",
+                    "enum": ["uncommitted", "staged", "head"],
+                    "description": (
+                        "Git diff target when patch is omitted (default: 'uncommitted')."
+                    ),
+                    "default": "uncommitted",
+                },
+                "timeout": {
+                    "type": "number",
+                    "description": "Per-run sandbox timeout in seconds (default: 120.0).",
+                    "default": 120.0,
+                },
+                "slice_tests": {
+                    "type": "boolean",
+                    "description": "Use predictive AST test slicing (default: true).",
+                    "default": True,
+                },
+                "run_lint": {
+                    "type": "boolean",
+                    "description": "Run diff-scoped ruff check (default: true).",
+                    "default": True,
+                },
+                "run_mypy": {
+                    "type": "boolean",
+                    "description": "Run diff-scoped mypy check (default: true).",
+                    "default": True,
+                },
+                "run_secrets": {
+                    "type": "boolean",
+                    "description": "Scan added lines for secrets (default: true).",
+                    "default": True,
+                },
+                "skip_sandbox": {
+                    "type": "boolean",
+                    "description": "Run static gates only without Docker (default: false).",
+                    "default": False,
                 },
             },
         },
@@ -547,6 +608,110 @@ def handle_heal_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def handle_check_tool(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Execute the `patchproof_check` MCP tool."""
+    if arguments.get("allow_test_edits"):
+        return {
+            "isError": True,
+            "content": [
+                {"type": "text", "text": "Error: allow_test_edits=True is prohibited over MCP."}
+            ],
+        }
+
+    repo = arguments.get("repo", ".")
+    target = str(arguments.get("target", "uncommitted"))
+    if target not in ("uncommitted", "staged", "head"):
+        return {
+            "isError": True,
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        f"Invalid target '{target}'. "
+                        "Expected 'uncommitted', 'staged', or 'head'."
+                    ),
+                }
+            ],
+        }
+
+    try:
+        repo_path = _validate_mcp_repo_path(str(repo))
+        timeout = _validate_mcp_timeout(arguments.get("timeout", 120.0))
+    except (TypeError, ValueError) as err:
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Invalid argument: {err}"}],
+        }
+
+    if not repo_path.is_dir():
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Repository directory not found: {repo}"}],
+        }
+
+    patch_arg = arguments.get("patch")
+    baseline_ref = "HEAD"
+    try:
+        if patch_arg is not None:
+            patch_content = str(patch_arg)
+            if not patch_content.strip():
+                raise NoChangesDetectedError("Empty patch supplied")
+        elif target == "staged":
+            patch_content = get_staged_diff(repo_path)
+        elif target == "head":
+            patch_content = get_head_diff(repo_path)
+            baseline_ref = "HEAD~1"
+        else:
+            patch_content = get_uncommitted_diff(repo_path)
+    except NoChangesDetectedError:
+        return {
+            "content": [
+                {
+                    "type": "text",
+                    "text": json.dumps(
+                        {
+                            "verdict": "accepted",
+                            "summary": "No changes detected; nothing to check",
+                            "changed_files": [],
+                            "gates_run": [],
+                            "gates_skipped": [],
+                            "findings": [],
+                        },
+                        indent=2,
+                    ),
+                }
+            ],
+        }
+    except GitRepositoryError as err:
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Git error: {err}"}],
+        }
+
+    try:
+        report = run_patchproof_check(
+            repo_path,
+            patch_content,
+            slice_tests=bool(arguments.get("slice_tests", True)),
+            run_lint=bool(arguments.get("run_lint", True)),
+            run_mypy=bool(arguments.get("run_mypy", True)),
+            run_secrets=bool(arguments.get("run_secrets", True)),
+            timeout_seconds=timeout,
+            baseline_ref=baseline_ref,
+            allow_test_edits=False,
+            skip_sandbox=bool(arguments.get("skip_sandbox", False)),
+        )
+    except (VerificationConfigurationError, SandboxSecurityError, Exception) as err:
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Check error: {err}"}],
+        }
+
+    return {
+        "content": [{"type": "text", "text": json.dumps(report.to_dict(), indent=2)}],
+    }
+
+
 class MCPServer:
     """Zero-dependency JSON-RPC 2.0 Model Context Protocol (MCP) server."""
 
@@ -556,6 +721,7 @@ class MCPServer:
             "patchproof_verify_git": handle_verify_git_tool,
             "patchproof_doctor": handle_doctor_tool,
             "patchproof_heal": handle_heal_tool,
+            "patchproof_check": handle_check_tool,
         }
 
     def process_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
