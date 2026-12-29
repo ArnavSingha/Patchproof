@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import pathlib
+import re
 import sys
 from typing import Any
 
@@ -215,11 +217,34 @@ def _format_result_json(result: ComparativeExecutionResult, patch_content: str =
         ],
     }
     if result.verdict == PatchVerdict.ACCEPTED:
-        try:
-            cert = generate_certificate(result, patch_content=patch_content)
-            report["proof_certificate"] = cert.to_dict()
-        except Exception:
-            pass
+        # Check signing credentials in order
+        priv_pem = os.environ.get("PATCHPROOF_PRIVATE_KEY_PEM")
+        hmac_secret = os.environ.get("PATCHPROOF_HMAC_SECRET")
+
+        private_key_path = os.environ.get("PATCHPROOF_PRIVATE_KEY_PATH")
+        if private_key_path and priv_pem is None:
+            try:
+                priv_pem = pathlib.Path(private_key_path).read_text(encoding="utf-8")
+            except Exception:
+                priv_pem = None
+
+        has_credentials = bool(priv_pem) or bool(hmac_secret)
+
+        if has_credentials:
+            try:
+                cert = generate_certificate(
+                    result,
+                    patch_content=patch_content,
+                    private_key_pem=priv_pem,
+                    secret_key=hmac_secret,
+                )
+                report["proof_certificate"] = cert.to_dict()
+                report["certificate_status"] = "signed"
+            except Exception as err:
+                report["certificate_status"] = "error"
+                report["certificate_error"] = str(err)
+        else:
+            report["certificate_status"] = "unsigned_no_credentials"
     return json.dumps(report, indent=2)
 
 
@@ -247,6 +272,27 @@ def _validate_mcp_timeout(timeout_raw: Any) -> float:
     return timeout
 
 
+def _validate_mcp_git_ref(ref_raw: Any) -> str:
+    """Validate a git revision string supplied through MCP arguments."""
+    ref = str(ref_raw)
+    if not ref or ref.startswith("-") or re.search(r"[\s\x00-\x1f\x7f]", ref):
+        raise ValueError(f"Invalid git revision reference: {ref!r}")
+    return ref
+
+
+def _validate_mcp_coverage_tolerance(raw_val: Any) -> float | None:
+    """Validate optional coverage_tolerance as a finite non-negative float."""
+    if raw_val is None:
+        return None
+    try:
+        val = float(raw_val)
+    except (TypeError, ValueError) as err:
+        raise ValueError(f"Invalid coverage_tolerance: {raw_val!r}") from err
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"coverage_tolerance must be finite and >= 0.0, got {val!r}")
+    return val
+
+
 def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     """Execute patchproof_verify_patch tool."""
     if bool(arguments.get("allow_test_edits", False)):
@@ -271,7 +317,8 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     try:
         repo_path = _validate_mcp_repo_path(str(repo))
         timeout = _validate_mcp_timeout(arguments.get("timeout", 15.0))
-        coverage_tolerance = float(raw_cov_tol) if raw_cov_tol is not None else None
+        baseline_ref = _validate_mcp_git_ref(baseline_ref)
+        coverage_tolerance = _validate_mcp_coverage_tolerance(raw_cov_tol)
     except ValueError as err:
         return {
             "isError": True,
@@ -333,6 +380,18 @@ def handle_verify_git_tool(arguments: dict[str, Any]) -> dict[str, Any]:
 
     repo = arguments.get("repo", ".")
     target = arguments.get("target", "uncommitted")
+    if target not in ("uncommitted", "head"):
+        return {
+            "isError": True,
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        f"Invalid target: {target!r}. Must be 'uncommitted' or 'head'."
+                    ),
+                }
+            ],
+        }
 
     try:
         repo_path = _validate_mcp_repo_path(str(repo))
@@ -404,12 +463,35 @@ def handle_doctor_tool(arguments: dict[str, Any]) -> dict[str, Any]:
 
 def handle_heal_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     """Execute patchproof_heal tool."""
+    if bool(arguments.get("allow_test_edits", False)):
+        return {
+            "isError": True,
+            "content": [
+                {"type": "text", "text": "Error: allow_test_edits=True is prohibited over MCP."}
+            ],
+        }
+
     repo = arguments.get("repo", ".")
-    repo_path = pathlib.Path(repo).resolve()
     patch_content = arguments.get("patch", "")
-    max_iter = int(arguments.get("max_iterations", 3))
-    timeout = float(arguments.get("timeout", 15.0))
     test_cmd_str = arguments.get("test_command")
+
+    try:
+        repo_path = _validate_mcp_repo_path(str(repo))
+        timeout = _validate_mcp_timeout(arguments.get("timeout", 15.0))
+        max_iter = int(arguments.get("max_iterations", 3))
+        if not (1 <= max_iter <= 10):
+            raise ValueError(f"max_iterations must be between 1 and 10, got {max_iter}")
+    except (TypeError, ValueError) as err:
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Invalid argument: {err}"}],
+        }
+
+    if not repo_path.is_dir():
+        return {
+            "isError": True,
+            "content": [{"type": "text", "text": f"Repository directory not found: {repo}"}],
+        }
 
     if not patch_content:
         try:
@@ -478,6 +560,13 @@ class MCPServer:
 
     def process_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
         """Process incoming JSON-RPC request and return response dict (or None)."""
+        if not isinstance(req, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+            }
+
         method = req.get("method")
         msg_id = req.get("id")
 
@@ -518,8 +607,23 @@ class MCPServer:
 
         if method == "tools/call":
             params = req.get("params", {})
+            if not isinstance(params, dict):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {"code": -32602, "message": "Invalid params: expected object"},
+                }
             tool_name = params.get("name")
             tool_args = params.get("arguments", {})
+            if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {
+                        "code": -32602,
+                        "message": "Invalid params: expected string name and object arguments",
+                    },
+                }
 
             handler = self.handlers.get(tool_name)
             if not handler:
