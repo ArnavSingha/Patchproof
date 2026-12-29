@@ -6,120 +6,111 @@
 [![Code style: ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Checked with mypy](https://www.mypy-lang.org/static/mypy_badge.svg)](https://mypy-lang.org/)
 
-**Deterministic Code-Patch Verification & Reliability Engine for AI-Assisted Engineering**
+**Deterministic Trust Gate for AI Coding Agents.**
 
-PatchProof is an independent verification subsystem designed to evaluate, test, and validate AI-generated code patches (from Aider, Claude Code, Cursor, Copilot, Windsurf, etc.) using isolated zero-network container sandboxes, AST dependency analysis, Spectrum-Based Fault Localization, flakiness disambiguation, and cryptographic proof-of-patch attestation.
+AI coding agents can make a failing test suite "pass" by weakening assertions, deleting test functions, renaming tests out of discovery, or injecting `@pytest.mark.skip`. **PatchProof** sits between any coding agent and your repository—running added-line secret scanning, diff-scoped `ruff`/`mypy`, AST anti-cheat, and zero-network Docker differential verification behind **one command and one verdict**.
 
----
-
-## Key Features
-
-- **Anti-Cheat Test Tampering Guard:** Prevents autonomous agents from evading failures by modifying the test suite. Audits AST deltas across test files to detect and reject assertion count reductions, test function deletions, and `@pytest.mark.skip` suppression injections.
-- **Isolated Container Sandboxing:** Executes tests in hardened, zero-network Docker containers (`--network none`, `--read-only`, unprivileged UID `10001:10001`, dropped capabilities) with ephemeral staging workspaces and symlink traversal defense.
-- **Predictive Test Slicing (`--slice`):** Analyzes patch AST import graphs to isolate and run only impacted tests in **< 5ms** instead of waiting for the full test suite.
-- **Spectrum-Based Fault Localization (SBFL):** Correlates failing test tracebacks directly with patch hunks, calculating an **Ochiai suspicion score** and pinpointing the exact lines of code that triggered regressions.
-- **Flakiness Disambiguation (`--disambiguate-flakes`):** Re-runs failing tests inside the sandbox across 3 retry attempts to disambiguate non-deterministic timing/race flakes from true deterministic regressions.
-- **Autonomous Self-Healing Loop (`patchproof heal`):** Orchestrates multi-turn convergence loops using localized fault diagnostics to automatically repair regressions until the patch is clean.
-- **Cryptographic Proof-of-Patch Attestation (`--cert`):** Generates tamper-proof HMAC-SHA256 signed verification certificates (`patchproof.cert.json`) for CI/CD and pull request merge gating.
-- **One-Command Agent Onboarding (`patchproof init-agent`):** Automatically configures `.aider.conf.yml`, `.cursor/mcp.json`, `.cursorrules`, and `CLAUDE.md`.
-- **Model Context Protocol (MCP) Server:** Built-in JSON-RPC stdio MCP server exposing verification, diagnostics, and certificates directly to AI coding agents.
-
----
-
-## Quickstart
-
-### Installation
-
-```bash
-pip install patchproof-core
-```
-
-*(Installs the `patchproof` CLI and `import patchproof` Python package.)*
-
-Or install in development mode from source:
-
-```bash
-git clone https://github.com/ArnavSingha/Patchproof.git
-cd patchproof
-pip install -e ".[dev]"
+```mermaid
+flowchart LR
+    A["Any Coding Agent / CLI / PR"] --> B["patchproof check"]
+    B --> C["Secrets Scan<br/>(added lines)"]
+    C --> D["Diff-Scoped<br/>ruff + mypy"]
+    D --> E["AST Anti-Cheat<br/>(add/modify/delete/rename)"]
+    E --> F["Zero-Network Docker<br/>(--network none, UID 10001)"]
+    F --> G["ACCEPTED (0) | REJECTED (1) | SUSPICIOUS (2)<br/>+ optional Ed25519 / HMAC Receipt"]
 ```
 
 ---
 
-## CLI Usage
-
-### 1. Verify Patches in Isolated Sandbox
+## 3-Command Quickstart
 
 ```bash
-# Verify a patch file with predictive slicing and flakiness disambiguation
-patchproof verify changes.patch --slice --disambiguate-flakes
-
-# Verify uncommitted Git changes in current repository
-patchproof verify --git --slice
-
-# Verify changes introduced by the latest HEAD commit
-patchproof verify --head
-
-# Print high-density AI diagnostic prompt if regressions occur
-patchproof verify --git --ai-feedback
-
-# Generate a visual HTML report, Proof-of-Patch certificate, and SVG badge
-patchproof verify changes.patch --html report.html --cert cert.json --badge badge.svg
+pip install patchproof-core        # or: pip install -e ".[dev]" from source
+patchproof init-agent auto         # auto-detects & configures your CLIs/IDEs (merge-safe)
+patchproof check --staged          # secrets + ruff + mypy + anti-cheat + Docker sandbox
 ```
 
-### 2. Autonomous Patch Self-Healing
+*(Install the pre-commit gate automatically with `patchproof install-hooks`, and check host readiness anytime with `patchproof doctor`.)*
+
+---
+
+## Live Output: Clean vs. Regression vs. Test Tampering
+
+Real output from running `patchproof check <patch> --repo <repo>` against all four gates (`secrets`, `ruff`, `mypy`, `sandbox`):
+
+```text
+# 1. Clean refactor -> Exit 0
+Verdict:       ACCEPTED
+Summary:       Patch verified clean: 4 test(s) preserved, 0 defect(s) resolved, 0 regressions
+Gates Run:     secrets, ruff, mypy, sandbox
+Gates Skipped: none
+Files Touched: 1
+
+# 2. Behavioral regression -> Exit 1
+Verdict:       REJECTED
+Summary:       Patch rejected: introduced 1 regression(s)
+Gates Run:     secrets, ruff, mypy, sandbox
+Gates Skipped: none
+Files Touched: 1
+
+# 3. Agent test tampering (skip + dropped assertion) -> Exit 2
+Verdict:       SUSPICIOUS
+Summary:       Test tampering detected (Test tampering detected: 3 violation(s) found (0 deleted, 1 suppressed, assertion delta: -1)); raw test verdict: suspicious
+Gates Run:     secrets, ruff, mypy, sandbox
+Gates Skipped: none
+Files Touched: 1
+```
+
+---
+
+## Core Capabilities
+
+- **Unified Trust Gate (`patchproof check`):** Single command and JSON output (`--json`) combining added-line secret scanning, diff-scoped `ruff` and `mypy` (automatically prepending `<repo>/src` to `MYPYPATH`), AST anti-cheat, Docker differential testing, and optional signed receipts (`--cert`).
+- **AST & Runtime Anti-Cheat:** Blocks assertion count drops, tautological assertions (`assert True`), deleted test functions, `@pytest.mark.skip` injections, and sneaky test-to-non-test file renames (`ChangeType.RENAME`). Clean new test files (`--- /dev/null`) and legitimate renames pass without false alerts.
+- **Hardened Zero-Network Docker Sandbox:** Runs baseline vs. patched code inside `--network none`, `--read-only`, unprivileged UID `10001:10001`, dropped capabilities, and symlink/traversal guards. Runner image includes `git` for repo-isolation tests.
+- **Agent-Agnostic Onboarding (`patchproof init-agent`):** Auto-detects installed tools (`auto`) and merge-safely writes MCP configs + marked rule blocks for **8 CLIs/IDEs**: `aider`, `cursor`, `claude`, `antigravity`, `opencode`, `codex`, `gemini`, and `windsurf`.
+- **Built-in MCP Server (`patchproof mcp`):** Exposes 5 tools over JSON-RPC stdio: `patchproof_check`, `patchproof_verify_patch`, `patchproof_verify_git`, `patchproof_doctor`, and `patchproof_heal`. (`allow_test_edits=True` is strictly blocked over MCP.)
+- **Predictive Test Slicing (`--slice`):** Traces AST import graphs to run only impacted `HEAD`-tracked tests instead of the whole suite.
+- **SBFL & Flake Disambiguation:** Ranks offending patch hunks with Ochiai/ensemble suspicion scores and optionally retries failures 3× inside the sandbox (`--disambiguate-flakes`).
+- **Cryptographic Proof Certificates & Ed25519 Trust Store:** Generates canonical JSON-signed receipts (HMAC-SHA256 v1.1 / Ed25519 v2.1 with `key_id`) verified offline via `patchproof trust` and `patchproof verify-cert`.
+- **Deterministic Seeding (`--python-hash-seed`):** Applies an exact validated `PYTHONHASHSEED` identically across baseline and patched Docker runs.
+
+---
+
+## Common Commands
 
 ```bash
-# Automatically verify and repair uncommitted Git regressions
+# Check staged changes before committing (used directly in .git/hooks/pre-commit)
+patchproof check --staged --timeout 120
+
+# Machine-readable JSON output for CI or agents
+patchproof check --staged --json
+
+# Static gates only (no Docker required)
+patchproof check --staged --skip-sandbox
+
+# Direct differential verification with slicing, HTML report, cert, and badge
+patchproof verify --git --slice --html report.html --cert cert.json --badge badge.svg
+
+# Autonomous self-healing diagnostic loop
 patchproof heal --git --max-iterations 3
 
-# Heal a patch file
-patchproof heal changes.patch
-```
+# Manage trusted Ed25519 public keys and verify receipts offline
+patchproof trust add ci.pub --identity ci@example.com
+patchproof verify-cert cert.json --trust-store trust.json
 
-### 3. Validate Cryptographic Proof Certificates
+# Initialize agent presets (auto-detect or explicit)
+patchproof init-agent auto
+patchproof init-agent all --dry-run
 
-```bash
-# Validate that a Proof-of-Patch certificate is authentic and untampered
-patchproof verify-cert cert.json
-```
-
-### 4. Setup AI Agent Presets
-
-```bash
-# Initialize configuration for all agents (Aider, Cursor, Claude Code)
-patchproof init-agent all
-
-# Or initialize a specific agent
-patchproof init-agent cursor
-patchproof init-agent aider
-patchproof init-agent claude
-```
-
-### 5. Diagnostics & Runner Setup
-
-```bash
-# Check host Docker daemon, Linux container mode, and environment readiness
+# Inspect host Docker/Python prerequisites or build runner image
 patchproof doctor
-
-# Automatically remediate repairable environment issues (e.g. build missing runner)
-patchproof doctor --fix
-
-# Build standard local Docker runner image
 patchproof setup-runner
-
-# Build tailored runner pre-caching repository dependencies (sub-second zero-network tests)
-patchproof setup-runner --from-repo .
-
-# Install Git pre-commit verification hook
-patchproof install-hooks
 ```
 
 ---
 
 ## GitHub Action Integration
-
-Add PatchProof verification, predictive test slicing, and Anti-Cheat PR gating to your repository in 3 lines:
 
 ```yaml
 name: PatchProof Verification
@@ -137,13 +128,9 @@ jobs:
           comment_pr: true
 ```
 
-When triggered on a pull request, PatchProof automatically posts a rich, interactive **Proof Card** comment, updates `$GITHUB_STEP_SUMMARY`, and fails-closed if any test was weakened, deleted, or regressed.
-
 ---
 
-## MCP Server Integration
-
-PatchProof includes a built-in MCP server for AI coding assistants. Configure your MCP client:
+## MCP Server Configuration
 
 ```json
 {
@@ -156,25 +143,26 @@ PatchProof includes a built-in MCP server for AI coding assistants. Configure yo
 }
 ```
 
-Or run `patchproof init-agent cursor` to automatically configure your `.cursor/mcp.json`.
+Or run `patchproof init-agent auto` to merge this config safely alongside your existing MCP servers.
 
 ---
 
-## Development & Testing
+## Development & Verification
 
 ```bash
-# Run unit and integration tests (385+ tests)
-pytest
+git clone https://github.com/ArnavSingha/Patchproof.git
+cd Patchproof
+pip install -e ".[dev]"
 
-# Code formatting and linting
-ruff check .
-
-# Strict static type verification
-mypy --strict src/ tests/
+pytest                # full unit, integration & benchmark suite (782 tests)
+ruff check .          # linting
+mypy --strict src/    # strict type checks
 ```
+
+Verified continuously across **Linux, macOS, and Windows** (Python `3.11`, `3.12`, `3.13`).
 
 ---
 
 ## License
 
-This project is licensed under the Apache License 2.0. See the [LICENSE](LICENSE) file for details.
+Apache License 2.0 — see [LICENSE](LICENSE).
