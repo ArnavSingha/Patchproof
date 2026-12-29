@@ -117,6 +117,7 @@ class TestMCPTools:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+        monkeypatch.setenv("PATCHPROOF_HMAC_SECRET", "mcp-test-secret")
         mock_runner = MagicMock()
         mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
         mock_runner_cls.return_value = mock_runner
@@ -133,6 +134,34 @@ class TestMCPTools:
         assert "ai_feedback" in data
         assert "proof_certificate" in data
 
+
+    @patch("patchproof.mcp.ComparativeRunner")
+    def test_verify_patch_tool_without_credentials_reports_unsigned(
+        self,
+        mock_runner_cls: MagicMock,
+        tmp_path: pathlib.Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+        monkeypatch.delenv("PATCHPROOF_PRIVATE_KEY_PEM", raising=False)
+        monkeypatch.delenv("PATCHPROOF_PRIVATE_KEY_PATH", raising=False)
+        monkeypatch.delenv("PATCHPROOF_HMAC_SECRET", raising=False)
+        mock_runner = MagicMock()
+        mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
+        mock_runner_cls.return_value = mock_runner
+
+        res = handle_verify_patch_tool(
+            {
+                "patch": "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-1\n+2\n",
+                "repo": str(tmp_path),
+                "test_command": "pytest -q",
+            }
+        )
+        data = json.loads(res["content"][0]["text"])
+        assert data["verdict"] == "accepted"
+        assert "proof_certificate" not in data
+        assert data["certificate_status"] == "unsigned_no_credentials"
+
     @patch("patchproof.mcp.get_uncommitted_diff")
     @patch("patchproof.mcp.ComparativeRunner")
     def test_verify_git_tool_uncommitted(
@@ -143,6 +172,7 @@ class TestMCPTools:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+        monkeypatch.setenv("PATCHPROOF_HMAC_SECRET", "mcp-test-secret")
         mock_get_diff.return_value = "--- a/y.py\n+++ b/y.py\n@@ -1 +1 @@\n-a\n+b\n"
         mock_runner = MagicMock()
         mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
@@ -237,3 +267,86 @@ class TestMCPTools:
         assert res.get("isError") is not True
         mock_runner.run.assert_called_once()
         assert mock_runner.run.call_args.kwargs["baseline_ref"] == "HEAD~1"
+
+    def test_heal_rejects_outside_repo_excessive_timeout_and_iterations(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from patchproof.mcp import handle_heal_tool
+
+        allowed = tmp_path / "allowed"
+        allowed.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(allowed))
+
+        res_outside = handle_heal_tool({"repo": str(outside), "patch": "diff"})
+        assert res_outside.get("isError") is True
+
+        res_timeout = handle_heal_tool({"repo": str(allowed), "patch": "diff", "timeout": 9999.0})
+        assert res_timeout.get("isError") is True
+
+        res_iter = handle_heal_tool({"repo": str(allowed), "patch": "diff", "max_iterations": 999})
+        assert res_iter.get("isError") is True
+
+        res_edits = handle_heal_tool(
+            {"repo": str(allowed), "patch": "diff", "allow_test_edits": True}
+        )
+        assert res_edits.get("isError") is True
+
+    def test_verify_patch_rejects_nan_coverage_and_bad_baseline_ref(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+
+        res_nan = handle_verify_patch_tool(
+            {
+                "patch": "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-1\n+2\n",
+                "repo": str(tmp_path),
+                "coverage_tolerance": float("nan"),
+            }
+        )
+        assert res_nan.get("isError") is True
+
+        res_ref = handle_verify_patch_tool(
+            {
+                "patch": "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-1\n+2\n",
+                "repo": str(tmp_path),
+                "_baseline_ref": "--exec=id",
+            }
+        )
+        assert res_ref.get("isError") is True
+
+    def test_process_request_handles_non_dict_payloads_safely(self) -> None:
+        server = MCPServer()
+        bad_payloads: list[object] = [[], None, 123, "hello"]
+        for bad_req in bad_payloads:
+            res = server.process_request(bad_req)  # type: ignore[arg-type]
+            assert res is not None
+            assert res["error"]["code"] == -32600
+
+        res_params = server.process_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []}
+        )
+        assert res_params is not None
+        assert res_params["error"]["code"] == -32602
+
+        res_args = server.process_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "patchproof_doctor", "arguments": []},
+            }
+        )
+        assert res_args is not None
+        assert res_args["error"]["code"] == -32602
+
+
+def test_verify_git_tool_rejects_invalid_target(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """handle_verify_git_tool must reject targets outside ('uncommitted', 'head')."""
+    monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+    res = handle_verify_git_tool({"repo": str(tmp_path), "target": "evil-ref"})
+    assert res.get("isError") is True
+    assert "Invalid target" in res["content"][0]["text"]

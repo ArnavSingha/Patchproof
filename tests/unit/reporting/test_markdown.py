@@ -59,7 +59,9 @@ class TestMarkdownSummaryGenerator:
     def test_clean_accepted_summary_generation(self) -> None:
         """Verify markdown report for a clean accepted verification."""
         result = make_comparative_result(verdict=PatchVerdict.ACCEPTED, resolved=1)
-        cert = generate_certificate(result, patch_content="diff --git a/x b/x\n")
+        cert = generate_certificate(
+            result, patch_content="diff --git a/x b/x\n", secret_key="md-test-secret"
+        )
 
         md = generate_markdown_summary(result, cert=cert)
 

@@ -10,6 +10,7 @@ import datetime
 import hashlib
 import hmac
 import json
+import os
 import pathlib
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -23,8 +24,6 @@ from patchproof.reporting.asymmetric import (
     sign_payload_ed25519,
     verify_payload_ed25519,
 )
-
-DEFAULT_HMAC_SECRET = "patchproof-attestation-v1"
 
 
 @dataclass(frozen=True)
@@ -47,10 +46,51 @@ class ProofCertificate:
     signer_identity: str | None = None
     assertion_baseline_count: int | None = None
     assertion_patched_count: int | None = None
+    key_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert certificate to serializable dictionary."""
         return asdict(self)
+
+
+def _compute_canonical_json_payload(
+    version: str,
+    patch_sha256: str,
+    base_commit: str | None,
+    verdict: str,
+    total_tests: int,
+    passed_tests: int,
+    introduced_regressions: int,
+    sandbox_isolated: bool,
+    anti_cheat_passed: bool,
+    algorithm: str,
+    signer_identity: str | None,
+    key_id: str | None,
+    assertion_baseline_count: int | None,
+    assertion_patched_count: int | None,
+    created_at_iso: str,
+) -> bytes:
+    """Generate canonical JSON byte string for signature computation (versions 1.1 and 2.1)."""
+    data = {
+        "version": version,
+        "patch_sha256": patch_sha256,
+        "base_commit": base_commit,
+        "verdict": verdict,
+        "total_tests": total_tests,
+        "passed_tests": passed_tests,
+        "introduced_regressions": introduced_regressions,
+        "sandbox_isolated": sandbox_isolated,
+        "anti_cheat_passed": anti_cheat_passed,
+        "algorithm": algorithm,
+        "signer_identity": signer_identity,
+        "key_id": key_id,
+        "assertion_baseline_count": assertion_baseline_count,
+        "assertion_patched_count": assertion_patched_count,
+        "created_at_iso": created_at_iso,
+    }
+    return json.dumps(
+        data, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
 
 
 def _compute_digest_payload(
@@ -69,7 +109,7 @@ def _compute_digest_payload(
     assertion_baseline_count: int | None = None,
     assertion_patched_count: int | None = None,
 ) -> bytes:
-    """Generate canonical byte string for signature computation."""
+    """Generate canonical byte string for legacy pipe-delimited certs (v1.0 and v2.0)."""
     canonical_str = (
         f"v={version}|patch={patch_sha256}|commit={base_commit or ''}|"
         f"verdict={verdict}|total={total_tests}|passed={passed_tests}|"
@@ -96,8 +136,15 @@ def generate_certificate(
     private_key_pem: str | None = None,
     signer_identity: str | None = None,
     created_at: datetime.datetime | None = None,
+    key_id: str | None = None,
 ) -> ProofCertificate:
     """Generate signed Proof-of-Patch certificate for a comparative execution result."""
+    if not private_key_pem and not secret_key and not os.environ.get("PATCHPROOF_HMAC_SECRET"):
+        raise ValueError(
+            "Signing credentials required: provide private_key_pem, "
+            "secret_key, or set PATCHPROOF_HMAC_SECRET"
+        )
+
     now = created_at or datetime.datetime.now(datetime.UTC)
     created_iso = now.isoformat()
 
@@ -111,13 +158,35 @@ def generate_certificate(
         and result.removed_tests_count == 0
     )
 
-    base_prof = extract_runtime_profile(result.baseline_result.stdout)
-    patch_prof = extract_runtime_profile(result.patched_result.stdout)
-    assert_base = base_prof.executed_assertions if base_prof else None
-    assert_patch = patch_prof.executed_assertions if patch_prof else None
+    base_count = getattr(result, "baseline_assertions_count", None)
+    patch_count = getattr(result, "patched_assertions_count", None)
+    if isinstance(base_count, int) or isinstance(patch_count, int):
+        assert_base = base_count if isinstance(base_count, int) else None
+        assert_patch = patch_count if isinstance(patch_count, int) else None
+    else:
+        base_prof = extract_runtime_profile(result.baseline_result.stdout)
+        patch_prof = extract_runtime_profile(result.patched_result.stdout)
+        assert_base = base_prof.executed_assertions if base_prof else None
+        assert_patch = patch_prof.executed_assertions if patch_prof else None
 
     if private_key_pem:
         algorithm = "Ed25519"
+        version = "2.1"
+
+        # Derive key_id from SPKI DER SHA-256 hex digest[:16] if not provided
+        if key_id is None:
+            priv_key = serialization.load_pem_private_key(
+                private_key_pem.encode("utf-8"),
+                password=None,
+            )
+            if not isinstance(priv_key, ed25519.Ed25519PrivateKey):
+                raise ValueError("Provided key is not an Ed25519 private key")
+            der_bytes = priv_key.public_key().public_bytes(
+                encoding=serialization.Encoding.DER,
+                format=serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            key_id = hashlib.sha256(der_bytes).hexdigest()[:16]
+
         priv_key = serialization.load_pem_private_key(
             private_key_pem.encode("utf-8"),
             password=None,
@@ -129,30 +198,7 @@ def generate_certificate(
             format=serialization.PublicFormat.SubjectPublicKeyInfo,
         ).decode("utf-8")
 
-        payload = _compute_digest_payload(
-            version="2.0",
-            patch_sha256=patch_hash,
-            base_commit=base_commit,
-            verdict=result.verdict.value,
-            total_tests=total_tests,
-            passed_tests=passed_tests,
-            introduced_regressions=result.introduced_regressions_count,
-            sandbox_isolated=True,
-            anti_cheat_passed=anti_cheat_passed,
-            created_at_iso=created_iso,
-            algorithm=algorithm,
-            signer_identity=signer_identity,
-            assertion_baseline_count=assert_base,
-            assertion_patched_count=assert_patch,
-        )
-        sig = sign_payload_ed25519(payload, private_key_pem)
-        version = "2.0"
-    else:
-        algorithm = "HMAC-SHA256"
-        secret = secret_key or DEFAULT_HMAC_SECRET
-        pub_pem = None
-        version = "1.0"
-        payload = _compute_digest_payload(
+        payload = _compute_canonical_json_payload(
             version=version,
             patch_sha256=patch_hash,
             base_commit=base_commit,
@@ -162,11 +208,43 @@ def generate_certificate(
             introduced_regressions=result.introduced_regressions_count,
             sandbox_isolated=True,
             anti_cheat_passed=anti_cheat_passed,
-            created_at_iso=created_iso,
             algorithm=algorithm,
             signer_identity=signer_identity,
+            key_id=key_id,
             assertion_baseline_count=assert_base,
             assertion_patched_count=assert_patch,
+            created_at_iso=created_iso,
+        )
+        sig = sign_payload_ed25519(payload, private_key_pem)
+
+    else:
+        algorithm = "HMAC-SHA256"
+        version = "1.1"
+        secret = secret_key or os.environ.get("PATCHPROOF_HMAC_SECRET")
+
+        if not secret:
+            raise ValueError(
+                "secret_key or PATCHPROOF_HMAC_SECRET must be set for HMAC-SHA256 signing"
+            )
+
+        pub_pem = None
+
+        payload = _compute_canonical_json_payload(
+            version=version,
+            patch_sha256=patch_hash,
+            base_commit=base_commit,
+            verdict=result.verdict.value,
+            total_tests=total_tests,
+            passed_tests=passed_tests,
+            introduced_regressions=result.introduced_regressions_count,
+            sandbox_isolated=True,
+            anti_cheat_passed=anti_cheat_passed,
+            algorithm=algorithm,
+            signer_identity=signer_identity,
+            key_id=key_id,
+            assertion_baseline_count=assert_base,
+            assertion_patched_count=assert_patch,
+            created_at_iso=created_iso,
         )
         sig = _compute_signature(payload, secret)
 
@@ -187,6 +265,7 @@ def generate_certificate(
         signer_identity=signer_identity,
         assertion_baseline_count=assert_base,
         assertion_patched_count=assert_patch,
+        key_id=key_id,
     )
 
 
@@ -197,23 +276,63 @@ def verify_certificate(
     *,
     allow_embedded_key: bool = False,
 ) -> bool:
-    """Verify that the certificate signature matches its payload and was not tampered with."""
-    payload = _compute_digest_payload(
-        version=cert.version,
-        patch_sha256=cert.patch_sha256,
-        base_commit=cert.base_commit,
-        verdict=cert.verdict,
-        total_tests=cert.total_tests,
-        passed_tests=cert.passed_tests,
-        introduced_regressions=cert.introduced_regressions,
-        sandbox_isolated=cert.sandbox_isolated,
-        anti_cheat_passed=cert.anti_cheat_passed,
-        created_at_iso=cert.created_at_iso,
-        algorithm=cert.algorithm,
-        signer_identity=cert.signer_identity,
-        assertion_baseline_count=cert.assertion_baseline_count,
-        assertion_patched_count=cert.assertion_patched_count,
-    )
+    """Verify that the certificate signature matches its payload and was not tampered with.
+
+    Uses canonical JSON payload for versions 1.1 and 2.1, and legacy
+    pipe-delimited payload for versions 1.0 and 2.0.
+
+    Algorithm must match version family:
+      - "Ed25519" is only valid with ("2.0", "2.1")
+      - "HMAC-SHA256" is only valid with ("1.0", "1.1")
+    Any mismatched version/algorithm pair -> return False immediately.
+    """
+    if cert.algorithm not in ("Ed25519", "HMAC-SHA256"):
+        return False
+
+    # Algorithm must match version family
+    if cert.algorithm == "Ed25519" and cert.version not in ("2.0", "2.1"):
+        return False
+    if cert.algorithm == "HMAC-SHA256" and cert.version not in ("1.0", "1.1"):
+        return False
+
+    if cert.version in ("1.1", "2.1"):
+        payload = _compute_canonical_json_payload(
+            version=cert.version,
+            patch_sha256=cert.patch_sha256,
+            base_commit=cert.base_commit,
+            verdict=cert.verdict,
+            total_tests=cert.total_tests,
+            passed_tests=cert.passed_tests,
+            introduced_regressions=cert.introduced_regressions,
+            sandbox_isolated=cert.sandbox_isolated,
+            anti_cheat_passed=cert.anti_cheat_passed,
+            algorithm=cert.algorithm,
+            signer_identity=cert.signer_identity,
+            key_id=cert.key_id,
+            assertion_baseline_count=cert.assertion_baseline_count,
+            assertion_patched_count=cert.assertion_patched_count,
+            created_at_iso=cert.created_at_iso,
+        )
+    elif cert.version in ("1.0", "2.0"):
+        # Legacy versions 1.0 and 2.0 use pipe-delimited payload
+        payload = _compute_digest_payload(
+            version=cert.version,
+            patch_sha256=cert.patch_sha256,
+            base_commit=cert.base_commit,
+            verdict=cert.verdict,
+            total_tests=cert.total_tests,
+            passed_tests=cert.passed_tests,
+            introduced_regressions=cert.introduced_regressions,
+            sandbox_isolated=cert.sandbox_isolated,
+            anti_cheat_passed=cert.anti_cheat_passed,
+            created_at_iso=cert.created_at_iso,
+            algorithm=cert.algorithm,
+            signer_identity=cert.signer_identity,
+            assertion_baseline_count=cert.assertion_baseline_count,
+            assertion_patched_count=cert.assertion_patched_count,
+        )
+    else:
+        return False
 
     if cert.algorithm == "Ed25519":
         target_pub = (
@@ -225,8 +344,14 @@ def verify_certificate(
             return False
         return verify_payload_ed25519(payload, cert.signature, target_pub)
 
-    secret = secret_key or DEFAULT_HMAC_SECRET
-    expected_sig = _compute_signature(payload, secret)
+    # HMAC-SHA256 path
+    # Prevent algorithm-confusion downgrade when an asymmetric public key was requested.
+    if public_key_pem is not None:
+        return False
+
+    if not secret_key:
+        return False
+    expected_sig = _compute_signature(payload, secret_key)
     return hmac.compare_digest(cert.signature, expected_sig)
 
 
@@ -281,7 +406,15 @@ def explain_certificate(cert_data: dict[str, Any]) -> str:
     base_asserts = cert_data.get("assertion_baseline_count")
     patch_asserts = cert_data.get("assertion_patched_count")
     if base_asserts is not None or patch_asserts is not None:
-        lines.append(f"Assertions:      baseline={base_asserts}, patched={patch_asserts}")
+        lines.append(
+            f"Assertions:      baseline={base_asserts}, patched={patch_asserts} "
+            "(best-effort advisory telemetry)"
+        )
+
+    # Display key_id when present
+    key_id = cert_data.get("key_id")
+    if key_id:
+        lines.append(f"Key ID:          {key_id}")
 
     lines.extend([
         f"Attestation:     {algo} (signer: {signer})",

@@ -1,0 +1,14 @@
+{
+  "run_id": "example-run-001",
+  "tasks": [
+    {
+      "id": "t1",
+      "title": "Implement utils module",
+      "task_file": "tasks/t1.md",
+      "allow": ["src/utils.py"],
+      "test": ["tests/unit/test_utils.py"],
+      "depends_on": [],
+      "role": "engineer"
+    }
+  ]
+}
