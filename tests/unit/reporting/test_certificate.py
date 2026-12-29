@@ -225,7 +225,19 @@ def test_cross_process_ed25519_sign_and_verify(tmp_path: pathlib.Path) -> None:
         f"key = TrustStore(r'{store_path}').verify_certificate(cert); "
         "assert key is not None and key.key_id == 'ci-cross-1'"
     )
-    proc = subprocess.run([sys.executable, "-c", verify_code], capture_output=True, text=True)
+    import os
+
+    env = os.environ.copy()
+    src_dir = str(pathlib.Path(__file__).resolve().parents[3] / "src")
+    env["PYTHONPATH"] = (
+        f"{src_dir}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_dir
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", verify_code],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
     assert proc.returncode == 0, proc.stderr
 
 

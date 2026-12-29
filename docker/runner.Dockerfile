@@ -21,6 +21,7 @@ ENV PYTHONUNBUFFERED=1 \
 # Install core test execution dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
+        git \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir \
         pytest>=8.0.0 \
