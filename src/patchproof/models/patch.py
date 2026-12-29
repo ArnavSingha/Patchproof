@@ -18,6 +18,7 @@ class ChangeType(StrEnum):
     ADD = "add"
     DELETE = "delete"
     MODIFY = "modify"
+    RENAME = "rename"
 
 
 class PatchHunk(BaseModel):
@@ -64,6 +65,11 @@ class FileDelta(BaseModel):
     def is_deleted_file(self) -> bool:
         """Return True if this file was removed."""
         return self.change_type == ChangeType.DELETE
+
+    @property
+    def is_renamed_file(self) -> bool:
+        """Return True if this file was moved or renamed."""
+        return self.change_type == ChangeType.RENAME
 
     @property
     def total_added_lines(self) -> int:

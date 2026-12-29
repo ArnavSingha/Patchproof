@@ -95,6 +95,7 @@ class _UnifiedDiffParser:
         is_new_mode = False
         is_deleted_mode = False
         is_mode_change = False
+        is_rename = False
         is_binary = False
 
         while self.idx < self.total:
@@ -138,11 +139,13 @@ class _UnifiedDiffParser:
                 continue
 
             if line.startswith("rename from "):
+                is_rename = True
                 old_path = line[12:].strip().strip("\"'")
                 self.idx += 1
                 continue
 
             if line.startswith("rename to "):
+                is_rename = True
                 new_path = line[10:].strip().strip("\"'")
                 self.idx += 1
                 continue
@@ -191,6 +194,9 @@ class _UnifiedDiffParser:
         elif norm_new == "/dev/null" or is_deleted_mode:
             change_type = ChangeType.DELETE
             canonical_path = norm_old or norm_new or ""
+        elif is_rename and norm_old and norm_new and norm_old != norm_new:
+            change_type = ChangeType.RENAME
+            canonical_path = norm_new
         else:
             change_type = ChangeType.MODIFY
             canonical_path = norm_new or norm_old or ""
