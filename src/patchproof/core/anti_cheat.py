@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from patchproof.core.applier import apply_patch
 from patchproof.core.git_provider import is_git_repository
+from patchproof.exceptions import SandboxSecurityError
 from patchproof.models.patch import CanonicalPatch, ChangeType, FileDelta
 
 TEST_DIR_PARTS = {"test", "tests", "__tests__"}
@@ -388,12 +389,29 @@ def _audit_single_test_delta(
     return (violations, assertion_delta, tests_deleted, tests_suppressed)
 
 
+def _resolve_safe_subpath(root_path: pathlib.Path, rel_path: str) -> pathlib.Path:
+    """Resolve rel_path strictly inside root_path, rejecting traversal or absolute paths."""
+    cleaned = rel_path.replace("\\", "/")
+    if not cleaned or cleaned.startswith("/") or pathlib.PurePosixPath(cleaned).is_absolute():
+        raise SandboxSecurityError(f"Path traversal or absolute path prohibited: {rel_path!r}")
+    if ".." in pathlib.PurePosixPath(cleaned).parts:
+        raise SandboxSecurityError(f"Path traversal prohibited in patch delta: {rel_path!r}")
+    resolved_root = root_path.resolve()
+    resolved_target = (resolved_root / cleaned).resolve()
+    if not resolved_target.is_relative_to(resolved_root):
+        raise SandboxSecurityError(
+            f"Patch path '{rel_path}' escapes repository root '{resolved_root}'"
+        )
+    return resolved_target
+
+
 def _read_baseline_test_text(
     root_path: pathlib.Path,
     rel_path: str,
     baseline_ref: str | None,
 ) -> str | None:
     """Read baseline test file text from git ref when in a Git repo, else from disk."""
+    target_file = _resolve_safe_subpath(root_path, rel_path)
     if (
         baseline_ref is not None
         and not baseline_ref.startswith("-")
@@ -427,7 +445,6 @@ def _read_baseline_test_text(
         except (subprocess.SubprocessError, OSError):
             return None
 
-    target_file = root_path / rel_path
     if not target_file.is_file():
         return None
     try:
@@ -494,6 +511,21 @@ def audit_patch_integrity(
             )
             continue
 
+        # Newly added test files: allow them unless they contain suppressions or syntax errors.
+        if delta.change_type == ChangeType.ADD:
+            new_text = "\n".join(
+                line[1:]
+                for hunk in delta.hunks
+                for line in hunk.lines
+                if line.startswith("+") and not line.startswith("+++")
+            )
+            v_list, a_delta, t_del, t_supp = _audit_single_test_delta(delta, "", new_text)
+            all_violations.extend(v_list)
+            total_assertion_delta += a_delta
+            total_tests_deleted += t_del
+            total_tests_suppressed += t_supp
+            continue
+
         # For modifications to existing test files
         original_text = _read_baseline_test_text(root_path, delta.path, baseline_ref)
         if original_text is None:
@@ -511,8 +543,8 @@ def audit_patch_integrity(
         # Apply hunks in-memory using an ephemeral directory
         import tempfile
         with tempfile.TemporaryDirectory(prefix="patchproof-anticheat-") as tmp_dir:
-            tmp_root = pathlib.Path(tmp_dir)
-            tmp_file = tmp_root / delta.path
+            tmp_root = pathlib.Path(tmp_dir).resolve()
+            tmp_file = _resolve_safe_subpath(tmp_root, delta.path)
             tmp_file.parent.mkdir(parents=True, exist_ok=True)
             tmp_file.write_text(original_text, encoding="utf-8")
 
