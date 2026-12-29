@@ -151,3 +151,62 @@ class TestPytestOutputParser:
         assert report.total_collected == 0
         assert report.collection_failed is False
         assert len(report.test_cases) == 0
+
+    def test_summary_footer_detects_undercounted_test_cases(self) -> None:
+        stdout = (
+            "tests/test_a.py::test_one PASSED [ 50%]\n"
+            "=================== 2 passed, 1 failed in 0.12s ===================\n"
+        )
+        parser = PytestOutputParser()
+        report = parser.parse(stdout=stdout, exit_code=1, duration_seconds=0.12)
+
+        assert len(report.test_cases) == 1
+        assert report.total_collected == 3
+
+    def test_summary_footer_ignores_warnings_and_deselected(self) -> None:
+        stdout = (
+            "tests/test_a.py::test_one PASSED [100%]\n"
+            "========= 1 passed, 4 deselected, 2 warnings in 0.05s =========\n"
+        )
+        parser = PytestOutputParser()
+        report = parser.parse(stdout=stdout, exit_code=0, duration_seconds=0.05)
+
+        assert len(report.test_cases) == 1
+        assert report.total_collected == 1
+
+    def test_junit_xml_cross_check_detects_undercount_and_rejects_doctype(self) -> None:
+        import pytest
+
+        stdout = "tests/test_a.py::test_one PASSED [100%]\n"
+        junit_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<testsuite name="pytest" tests="3">'
+            '<testcase classname="test_a" name="test_one"/>'
+            '<testcase classname="test_a" name="test_two"/>'
+            '<testcase classname="test_a" name="test_three"/>'
+            "</testsuite>"
+        )
+        parser = PytestOutputParser()
+        report = parser.parse(
+            stdout=stdout, exit_code=0, duration_seconds=0.1, junit_xml=junit_xml
+        )
+        assert len(report.test_cases) == 1
+        assert report.total_collected == 3
+
+        evil_xml = '<!DOCTYPE foo [<!ENTITY xxe "boom">]><testsuite><testcase/></testsuite>'
+        with pytest.raises(ValueError, match="DTD"):
+            parser.parse(stdout=stdout, exit_code=0, duration_seconds=0.1, junit_xml=evil_xml)
+
+    def test_short_summary_skipped_bracket_count_recorded(self) -> None:
+        stdout = (
+            "=========================== short test summary info ===========================\n"
+            "PASSED tests/test_a.py::test_one\n"
+            "SKIPPED [1] tests\\test_a.py:42: requires elevated privileges\n"
+            "======================== 1 passed, 1 skipped in 0.12s =========================\n"
+        )
+        parser = PytestOutputParser()
+        report = parser.parse(stdout=stdout, exit_code=0, duration_seconds=0.12)
+        assert report.total_collected == 2
+        assert len(report.test_cases) == 2
+        by_name = {tc.name: tc for tc in report.test_cases}
+        assert by_name["tests/test_a.py:42"].outcome == TestOutcome.SKIPPED

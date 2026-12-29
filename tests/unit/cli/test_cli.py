@@ -729,12 +729,23 @@ class TestCliReporting:
         mock_runner.run.return_value = make_mock_result(verdict=PatchVerdict.ACCEPTED)
         mock_runner_cls.return_value = mock_runner
 
-        ret = main(["verify", str(patch_file), "--cert", str(cert_out), "--repo", str(tmp_path)])
+        ret = main(
+            [
+                "verify",
+                str(patch_file),
+                "--cert",
+                str(cert_out),
+                "--secret-key",
+                "cli-test-secret",
+                "--repo",
+                str(tmp_path),
+            ]
+        )
         assert ret == ExitCode.ACCEPTED
         assert cert_out.is_file()
 
         # Validate with verify-cert command
-        ret_cert = main(["verify-cert", str(cert_out)])
+        ret_cert = main(["verify-cert", str(cert_out), "--secret-key", "cli-test-secret"])
         assert ret_cert == ExitCode.ACCEPTED
 
     def test_main_verify_cert_tampered(
@@ -848,6 +859,8 @@ class TestCliReporting:
             str(tmp_path),
             "--cert",
             str(cert_file),
+            "--secret-key",
+            "cli-md-secret",
             "--markdown",
             str(md_file),
         ])

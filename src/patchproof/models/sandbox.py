@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Any
 
@@ -195,10 +196,17 @@ class SecurityPolicy(BaseModel):
     @classmethod
     def _validate_user(cls, v: str) -> str:
         cleaned = v.strip().lower()
-        uid = cleaned.split(":", 1)[0].strip()
-        if uid == "root" or (uid.isdigit() and int(uid) == 0):
-            raise SandboxSecurityError("Root container execution is prohibited")
-        return v
+        parts = cleaned.split(":")
+        if len(parts) > 2 or not parts[0].strip():
+            raise SandboxSecurityError(f"Invalid container user specification: {v}")
+        for part in parts:
+            token = part.strip()
+            if not (token.isascii() and token.isdigit()) or int(token) == 0:
+                raise SandboxSecurityError(
+                    "Root container execution is prohibited "
+                    f"(must be non-zero numeric UID[:GID]): {v}"
+                )
+        return cleaned
 
     @field_validator("drop_capabilities")
     @classmethod
@@ -278,6 +286,13 @@ class ContainerConfig(BaseModel):
     container_workspace_path: str = Field(default="/workspace")
     container_repo_base_path: str = Field(default="/repo_base")
     entrypoint_command: tuple[str, ...] = Field(default=("pytest", "-v"))
+
+    @field_validator("image")
+    @classmethod
+    def _validate_image(cls, v: str) -> str:
+        if not v or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:@-]*", v):
+            raise SandboxSecurityError(f"Invalid or unsafe container image reference: {v!r}")
+        return v
 
     @field_validator("host_repo_path")
     @classmethod
@@ -401,6 +416,8 @@ class ComparativeExecutionResult(BaseModel):
     patched_coverage_percent: float | None = Field(default=None)
     coverage_delta: float | None = Field(default=None)
     coverage_regression_detected: bool = Field(default=False)
+    baseline_assertions_count: int | None = Field(default=None)
+    patched_assertions_count: int | None = Field(default=None)
     summary: str = Field(default="")
 
     @model_validator(mode="after")

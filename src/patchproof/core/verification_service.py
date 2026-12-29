@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import subprocess
 from dataclasses import dataclass
 
 from patchproof.core.detector import ProjectKind, detect_project_stack
@@ -78,6 +79,29 @@ class VerificationOutcome:
         _validate_python_hash_seed(self.python_hash_seed)
 
 
+def _filter_paths_in_baseline_ref(
+    repo_path: pathlib.Path,
+    baseline_ref: str,
+    paths: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Keep only sliced test paths that exist in ``baseline_ref`` when in a Git repo."""
+    if not paths:
+        return paths
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_path), "ls-tree", "-r", "--name-only", baseline_ref],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return paths
+    if proc.returncode != 0:
+        return paths
+    tracked = {line.strip().replace("\\", "/") for line in proc.stdout.splitlines() if line.strip()}
+    return tuple(p for p in paths if p.replace("\\", "/") in tracked)
+
+
 class VerificationService:
     """Shared orchestration layer resolving stack, slicing, dependencies, and sandbox execution."""
 
@@ -126,14 +150,20 @@ class VerificationService:
                 can_p = parse_patch(request.patch_content)
                 slice_res = slice_test_suite(request.repo_path, can_p)
                 if not slice_res.is_full_suite_fallback and slice_res.selected_test_paths:
-                    entrypoint_cmd = (
-                        entrypoint_cmd[0],
-                        "-v",
-                        "-rA",
-                        *slice_res.selected_test_paths,
+                    selected = _filter_paths_in_baseline_ref(
+                        request.repo_path,
+                        request.baseline_ref,
+                        slice_res.selected_test_paths,
                     )
-                    sliced_test_count = len(slice_res.selected_test_paths)
-                    slice_duration_ms = slice_res.duration_ms
+                    if selected:
+                        entrypoint_cmd = (
+                            entrypoint_cmd[0],
+                            "-v",
+                            "-rA",
+                            *selected,
+                        )
+                        sliced_test_count = len(selected)
+                        slice_duration_ms = slice_res.duration_ms
             except Exception:
                 pass
 

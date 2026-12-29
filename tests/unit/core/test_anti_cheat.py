@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
+
 from patchproof.core.anti_cheat import (
     AntiCheatAuditReport,
     TamperingViolationType,
@@ -11,6 +13,7 @@ from patchproof.core.anti_cheat import (
     is_test_file,
 )
 from patchproof.core.normalizer import parse_patch
+from patchproof.exceptions import SandboxSecurityError
 
 
 class TestAntiCheatGuard:
@@ -214,6 +217,8 @@ class TestAntiCheatGuard:
             for v in report.violations
         )
 
+
+
     def test_detects_tautological_ordering_comparison(self, tmp_path: pathlib.Path) -> None:
         """Replacing a real assertion with assert 1 < 2 must be flagged as tampering."""
         test_file = tmp_path / "tests" / "test_calc.py"
@@ -240,6 +245,8 @@ class TestAntiCheatGuard:
             for v in report.violations
         )
 
+
+
     def test_detects_tautological_boolop_wrapper(self, tmp_path: pathlib.Path) -> None:
         """Replacing an assertion with `assert True or fn()` must be flagged."""
         test_file = tmp_path / "tests" / "test_calc.py"
@@ -265,6 +272,8 @@ class TestAntiCheatGuard:
             v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
             for v in report.violations
         )
+
+
 
     def test_detects_tautology_even_with_added_assertions_and_allow_test_edits(
         self, tmp_path: pathlib.Path
@@ -298,6 +307,8 @@ class TestAntiCheatGuard:
             for v in report.violations
         )
 
+
+
     def test_detects_tautological_membership_literal(self, tmp_path: pathlib.Path) -> None:
         """Replacing an assertion with `assert 1 in [1]` must be flagged."""
         test_file = tmp_path / "tests" / "test_calc.py"
@@ -324,6 +335,8 @@ class TestAntiCheatGuard:
             for v in report.violations
         )
 
+
+
     def test_detects_negated_tautological_comparison(self, tmp_path: pathlib.Path) -> None:
         """Replacing an assertion with `assert not (1 > 2)` must be flagged."""
         test_file = tmp_path / "tests" / "test_calc.py"
@@ -349,6 +362,8 @@ class TestAntiCheatGuard:
             v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
             for v in report.violations
         )
+
+
 
     def test_audit_uses_baseline_ref_head_tilde_one(self, tmp_path: pathlib.Path) -> None:
         """When auditing --head commits, baseline_ref='HEAD~1' reads pre-commit test content."""
@@ -452,3 +467,100 @@ class TestAntiCheatGuard:
             v.violation_type == TamperingViolationType.TAUTOLOGICAL_ASSERTION_INJECTED
             for v in report.violations
         )
+
+
+
+
+def test_audit_patch_integrity_blocks_path_traversal(tmp_path: pathlib.Path) -> None:
+    """Path traversal in FileDelta.path must be rejected before reading or writing files."""
+    import pytest
+
+    from patchproof.exceptions import SandboxSecurityError
+    from patchproof.models.patch import CanonicalPatch, ChangeType, FileDelta, PatchHunk, PatchType
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    secret = tmp_path / "test_secret.py"
+    secret.write_text("def test_secret():\n    assert True\n", encoding="utf-8")
+
+    traversal_patch = CanonicalPatch(
+        patch_type=PatchType.UNIFIED_DIFF,
+        file_deltas=(
+            FileDelta(
+                path="../test_secret.py",
+                change_type=ChangeType.MODIFY,
+                hunks=(
+                    PatchHunk(
+                        old_start=1,
+                        old_lines=2,
+                        new_start=1,
+                        new_lines=2,
+                        header="@@ -1,2 +1,2 @@",
+                        lines=(" def test_secret():", "-    assert True", "+    assert False"),
+                    ),
+                ),
+            ),
+        ),
+        raw_diff="",
+    )
+
+    with pytest.raises(SandboxSecurityError):
+        audit_patch_integrity(traversal_patch, repo_root=repo)
+
+
+def test_read_baseline_test_text_rejects_traversal_before_git_show(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_read_baseline_test_text must validate path containment before invoking git show."""
+    import subprocess
+    from unittest.mock import MagicMock
+
+    from patchproof.core import anti_cheat
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    mock_run = MagicMock()
+    monkeypatch.setattr(anti_cheat, "is_git_repository", lambda _p: True)
+    monkeypatch.setattr(subprocess, "run", mock_run)
+
+    with pytest.raises(SandboxSecurityError):
+        anti_cheat._read_baseline_test_text(repo, "../outside_test.py", "HEAD")
+    mock_run.assert_not_called()
+
+
+def test_audit_allows_clean_new_test_file(tmp_path: pathlib.Path) -> None:
+    """Adding a brand-new clean test file must not be flagged as tampering."""
+    diff = (
+        "--- /dev/null\n"
+        "+++ b/tests/test_new_feature.py\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+def test_ok() -> None:\n"
+        "+    assert 1 + 1 == 2\n"
+    )
+    patch = parse_patch(diff)
+    report = audit_patch_integrity(patch, repo_root=tmp_path)
+
+    assert report.tampering_detected is False
+    assert report.violations == ()
+    assert report.assertion_delta == 1
+
+
+def test_audit_flags_skip_in_new_test_file(tmp_path: pathlib.Path) -> None:
+    """Adding a new test file containing @pytest.mark.skip must still be flagged."""
+    diff = (
+        "--- /dev/null\n"
+        "+++ b/tests/test_skipped.py\n"
+        "@@ -0,0 +1,4 @@\n"
+        "+import pytest\n"
+        "+@pytest.mark.skip(reason='lazy')\n"
+        "+def test_skipped() -> None:\n"
+        "+    assert True\n"
+    )
+    patch = parse_patch(diff)
+    report = audit_patch_integrity(patch, repo_root=tmp_path)
+
+    assert report.tampering_detected is True
+    assert any(
+        v.violation_type == TamperingViolationType.TEST_SUPPRESSION_INJECTED
+        for v in report.violations
+    )

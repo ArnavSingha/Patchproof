@@ -259,11 +259,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     init_agent_parser = subparsers.add_parser(
         "init-agent",
-        help="Initialize configuration and rules for AI coding agents (Claude, Cursor, Aider)",
+        help="Initialize configuration and rules for AI coding agents",
     )
     init_agent_parser.add_argument(
         "agent",
-        choices=["all", "aider", "cursor", "claude"],
+        choices=[
+            "all",
+            "auto",
+            "aider",
+            "cursor",
+            "claude",
+            "antigravity",
+            "opencode",
+            "codex",
+            "gemini",
+            "windsurf",
+        ],
         default="all",
         nargs="?",
         help="Target AI agent configuration to generate (default: all)",
@@ -322,6 +333,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to Ed25519 public key file (.pub / PEM)",
     )
+    verify_cert_parser.add_argument(
+        "--trust-store",
+        default=None,
+        help="Path to local TrustStore JSON file for Ed25519 verification",
+    )
 
     explain_parser = subparsers.add_parser(
         "explain",
@@ -347,9 +363,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify_attest_parser.add_argument(
         "--public-key",
-        required=True,
+        default=None,
         help="Path to Ed25519 public key file (.pub / PEM)",
     )
+    verify_attest_parser.add_argument(
+        "--trust-store",
+        default=None,
+        help="Path to local TrustStore JSON file for Ed25519 verification",
+    )
+
+    trust_parser = subparsers.add_parser(
+        "trust",
+        help="Manage trusted Ed25519 public keys for offline certificate/attestation verification",
+    )
+    trust_sub = trust_parser.add_subparsers(
+        dest="trust_action",
+        metavar="ACTION",
+        required=True,
+    )
+
+    trust_add = trust_sub.add_parser("add", help="Add a trusted Ed25519 public key")
+    trust_add.add_argument("public_key", help="Path to Ed25519 public key PEM file")
+    trust_add.add_argument(
+        "--identity", required=True, help="Signer identity associated with this key"
+    )
+    trust_add.add_argument("--key-id", default=None, help="Optional custom key identifier")
+    trust_add.add_argument("--store", default=None, help="Path to TrustStore JSON file")
+
+    trust_list = trust_sub.add_parser("list", help="List trusted keys in the store")
+    trust_list.add_argument("--all", action="store_true", help="Include revoked keys")
+    trust_list.add_argument("--json", action="store_true", help="Output as JSON")
+    trust_list.add_argument("--store", default=None, help="Path to TrustStore JSON file")
+
+    trust_revoke = trust_sub.add_parser("revoke", help="Revoke a trusted key by key_id")
+    trust_revoke.add_argument("key_id", help="Key ID to revoke")
+    trust_revoke.add_argument("--store", default=None, help="Path to TrustStore JSON file")
+
+    trust_remove = trust_sub.add_parser("remove", help="Remove a key by key_id")
+    trust_remove.add_argument("key_id", help="Key ID to remove")
+    trust_remove.add_argument("--store", default=None, help="Path to TrustStore JSON file")
 
     eval_bench_parser = subparsers.add_parser(
         "eval-benchmark",
@@ -471,6 +523,84 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument(
         "--json", action="store_true", help="Output final result as JSON"
+    )
+
+    check_parser = subparsers.add_parser(
+        "check",
+        help="Run unified trust gate (secrets, diff-scoped ruff/mypy, anti-cheat, Docker sandbox)",
+    )
+    check_parser.add_argument(
+        "patch",
+        nargs="?",
+        default=None,
+        help="Path to patch file, or '-' for stdin",
+    )
+    check_parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="Check only staged changes (`git diff --cached`)",
+    )
+    check_parser.add_argument(
+        "--git",
+        action="store_true",
+        help="Check uncommitted working tree changes",
+    )
+    check_parser.add_argument(
+        "--head",
+        action="store_true",
+        help="Check latest HEAD commit diff",
+    )
+    check_parser.add_argument("--repo", default=".", help="Repository root path")
+    check_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=120.0,
+        help="Per-run sandbox timeout in seconds (default: 120.0)",
+    )
+    check_parser.add_argument(
+        "--no-slice",
+        action="store_true",
+        help="Disable predictive AST test slicing",
+    )
+    check_parser.add_argument(
+        "--no-lint",
+        action="store_true",
+        help="Skip diff-scoped ruff check",
+    )
+    check_parser.add_argument(
+        "--no-mypy",
+        action="store_true",
+        help="Skip diff-scoped mypy check",
+    )
+    check_parser.add_argument(
+        "--no-secrets",
+        action="store_true",
+        help="Skip added-line secret scan",
+    )
+    check_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail if optional static tools (ruff/mypy) are unavailable",
+    )
+    check_parser.add_argument(
+        "--allow-test-edits",
+        action="store_true",
+        help="Allow test edits without triggering anti-cheat alerts",
+    )
+    check_parser.add_argument(
+        "--skip-sandbox",
+        action="store_true",
+        help="Run static gates only without launching Docker sandbox",
+    )
+    check_parser.add_argument(
+        "--cert",
+        default=None,
+        help="Write Proof-of-Patch certificate JSON to path when sandbox runs",
+    )
+    check_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output unified check report as JSON",
     )
 
     return parser

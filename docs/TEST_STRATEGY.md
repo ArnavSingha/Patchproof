@@ -194,7 +194,9 @@ Protects the sub-second feedback loop against latency creep. CI fails if median 
 
 ---
 
-## 4. Dynamic Assertion Density Interception Architecture
+## 4. Dynamic Assertion Density Interception Architecture (Best-Effort Advisory)
+
+> **Security Note:** In-process runtime telemetry shares the container Python interpreter and OS UID with untrusted test code. It is a **best-effort runtime anomaly detection** signal (downgrade-only) and is **not** cryptographically authenticated or unforgeable proof that Python assertions genuinely executed.
 
 ### Python Pytest Interceptor (`patchproof_runtime_guard.py`)
 Injected dynamically via `PYTEST_ADDOPTS="-p patchproof.core.runtime_guard"`:
