@@ -13,10 +13,17 @@ from enum import IntEnum
 from patchproof.cli_formatting import format_json_report, format_terminal_report
 from patchproof.cli_parser import PatchProofArgumentParser, build_parser
 from patchproof.core.agent_init import (
+    detect_agents,
     init_aider_config,
     init_all_agents,
+    init_antigravity_config,
+    init_auto_agents,
     init_claude_config,
+    init_codex_config,
     init_cursor_config,
+    init_gemini_config,
+    init_opencode_config,
+    init_windsurf_config,
 )
 from patchproof.core.detector import detect_project_stack
 from patchproof.core.git_provider import (
@@ -180,6 +187,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             created_files = init_cursor_config(target_repo, force=args.force)
         elif args.agent == "claude":
             created_files = init_claude_config(target_repo, force=args.force)
+        elif args.agent == "antigravity":
+            created_files = init_antigravity_config(target_repo, force=args.force)
+        elif args.agent == "opencode":
+            created_files = init_opencode_config(target_repo, force=args.force)
+        elif args.agent == "codex":
+            created_files = init_codex_config(target_repo, force=args.force)
+        elif args.agent == "gemini":
+            created_files = init_gemini_config(target_repo, force=args.force)
+        elif args.agent == "windsurf":
+            created_files = init_windsurf_config(target_repo, force=args.force)
+        elif args.agent == "auto":
+            detected = detect_agents(target_repo)
+            sys.stdout.write(
+                f"patchproof: detected agents: {', '.join(detected) if detected else 'none'}\n"
+            )
+            created_files = init_auto_agents(target_repo, force=args.force)
         else:
             created_files = init_all_agents(target_repo, force=args.force)
 
