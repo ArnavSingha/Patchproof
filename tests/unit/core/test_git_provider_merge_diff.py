@@ -109,3 +109,39 @@ def test_factory_evaluate_json_emits_valid_json_when_no_changes(
     assert payload["lineage"] == "lineage_a"
     assert payload["is_contained"] is True
     assert payload["touched_files"] == []
+
+
+def test_memory_limit_mb_config_and_validation(tmp_path: pathlib.Path) -> None:
+    from unittest.mock import patch
+
+    from patchproof.cli_parser import build_parser
+    from patchproof.core.verification_service import (
+        VerificationConfigurationError,
+        VerificationRequest,
+        VerificationService,
+    )
+
+    parser = build_parser()
+    default_args = parser.parse_args(["verify", "--head"])
+    assert default_args.memory_limit_mb == 1024
+    custom_args = parser.parse_args(["verify", "--head", "--memory-limit-mb", "2048"])
+    assert custom_args.memory_limit_mb == 2048
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n', encoding="utf-8")
+    req = VerificationRequest(
+        repo_path=tmp_path,
+        patch_content="",
+        image="patchproof-runner-python:3.11",
+        memory_limit_mb=2048,
+    )
+    with patch("patchproof.core.verification_service.ensure_dependency_image"):
+        cfg, *_ = VerificationService().resolve_config(req)
+    assert cfg.resources.memory_limit_mb == 2048
+
+    for bad_val in (64, 8192, True):
+        with pytest.raises(VerificationConfigurationError):
+            VerificationRequest(
+                repo_path=tmp_path,
+                patch_content="",
+                memory_limit_mb=bad_val,
+            )

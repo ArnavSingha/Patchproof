@@ -27,6 +27,22 @@ class VerificationConfigurationError(ValueError):
 
 _MIN_PYTHON_HASH_SEED = 0
 _MAX_PYTHON_HASH_SEED = 4_294_967_295
+_MIN_MEMORY_LIMIT_MB = 128
+_MAX_MEMORY_LIMIT_MB = 4096
+
+
+def _validate_memory_limit_mb(memory_limit_mb: object) -> int:
+    """Validate container memory limit as an exact int in [128, 4096]."""
+    if (
+        type(memory_limit_mb) is not int
+        or memory_limit_mb < _MIN_MEMORY_LIMIT_MB
+        or memory_limit_mb > _MAX_MEMORY_LIMIT_MB
+    ):
+        raise VerificationConfigurationError(
+            f"memory_limit_mb must be an exact int between {_MIN_MEMORY_LIMIT_MB} "
+            f"and {_MAX_MEMORY_LIMIT_MB}, got {memory_limit_mb!r}"
+        )
+    return memory_limit_mb
 
 
 def _validate_python_hash_seed(seed: object) -> int | None:
@@ -58,9 +74,11 @@ class VerificationRequest:
     auto_deps: bool = True
     parallel: bool = False
     python_hash_seed: int | None = None
+    memory_limit_mb: int = 1024
 
     def __post_init__(self) -> None:
         _validate_python_hash_seed(self.python_hash_seed)
+        _validate_memory_limit_mb(self.memory_limit_mb)
 
 
 @dataclass(frozen=True)
@@ -122,6 +140,7 @@ class VerificationService:
                 f"coverage tolerance must be >= 0.0, got {request.coverage_tolerance}"
             )
         seed = _validate_python_hash_seed(request.python_hash_seed)
+        memory_mb = _validate_memory_limit_mb(request.memory_limit_mb)
 
         project_profile = detect_project_stack(request.repo_path)
         if request.image is not None:
@@ -189,7 +208,10 @@ class VerificationService:
             config = ContainerConfig(
                 host_repo_path=str(request.repo_path),
                 image=resolved_image,
-                resources=ResourceLimits(timeout_seconds=request.timeout_seconds),
+                resources=ResourceLimits(
+                    timeout_seconds=request.timeout_seconds,
+                    memory_limit_mb=memory_mb,
+                ),
                 entrypoint_command=entrypoint_cmd,
                 environment=ContainerEnvironment(env_vars=env_vars),
             )

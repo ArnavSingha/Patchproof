@@ -472,6 +472,7 @@ def handle_verify(args: Namespace, cli_mod: ModuleType) -> int:
             auto_deps=not getattr(args, "no_auto_deps", False),
             parallel=getattr(args, "parallel", False),
             python_hash_seed=getattr(args, "python_hash_seed", None),
+            memory_limit_mb=getattr(args, "memory_limit_mb", 1024),
         )
         outcome = service.verify(request)
     except VerificationConfigurationError as err:
