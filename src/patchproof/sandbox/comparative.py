@@ -257,6 +257,30 @@ def safe_cleanup_staging(staging_dir: pathlib.Path) -> None:
         logger.warning("Staging cleanup error for %s: %s", staging_dir, err)
 
 
+_VERDICT_SEVERITY: dict[PatchVerdict, int] = {
+    PatchVerdict.ACCEPTED: 0,
+    PatchVerdict.INCONCLUSIVE: 1,
+    PatchVerdict.INFRASTRUCTURE_FAILURE: 2,
+    PatchVerdict.SUSPICIOUS: 3,
+    PatchVerdict.REJECTED: 4,
+}
+
+
+def _worse_verdict(current: PatchVerdict, incoming: PatchVerdict) -> PatchVerdict:
+    """Return the strictly more severe verdict (monotonic escalation)."""
+    return incoming if _VERDICT_SEVERITY[incoming] >= _VERDICT_SEVERITY[current] else current
+
+
+def _rebuild_result(
+    result: ComparativeExecutionResult,
+    **updates: object,
+) -> ComparativeExecutionResult:
+    """Rebuild ComparativeExecutionResult so Pydantic validators always execute."""
+    data = {field: getattr(result, field) for field in ComparativeExecutionResult.model_fields}
+    data.update(updates)
+    return ComparativeExecutionResult(**data)
+
+
 class ComparativeRunner:
     """Orchestrates isolated baseline and patched container runs and classifies regressions."""
 
@@ -599,12 +623,28 @@ class ComparativeRunner:
                         duration_seconds=0.0,
                         failure_reason=SandboxFailureReason.UNSUPPORTED_ENGINE,
                     )
-                    return ComparativeExecutionResult(
+                    base_infra = ComparativeExecutionResult(
                         baseline_result=baseline_result,
                         patched_result=dummy_res,
                         verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
                         summary=f"Patched run infrastructure failure: Unsupported engine ({err})",
                     )
+                    if runtime_hijack_paths:
+                        return _rebuild_result(
+                            base_infra,
+                            test_tampering_detected=True,
+                            tampering_details=tuple(
+                                f"Blocked protected runtime path from patch: {p}"
+                                for p in runtime_hijack_paths
+                            ),
+                            verdict=PatchVerdict.REJECTED,
+                            summary=(
+                                f"Blocked protected runtime hijack path(s): "
+                                f"{', '.join(runtime_hijack_paths)}; "
+                                f"patched run failed: unsupported engine ({err})"
+                            ),
+                        )
+                    return base_infra
                 except DockerUnavailableError as err:
                     dummy_res = ExecutionResult(
                         exit_code=1,
@@ -612,12 +652,28 @@ class ComparativeRunner:
                         duration_seconds=0.0,
                         failure_reason=SandboxFailureReason.DOCKER_UNAVAILABLE,
                     )
-                    return ComparativeExecutionResult(
+                    base_infra = ComparativeExecutionResult(
                         baseline_result=baseline_result,
                         patched_result=dummy_res,
                         verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
                         summary=f"Patched run infrastructure failure: Docker unavailable ({err})",
                     )
+                    if runtime_hijack_paths:
+                        return _rebuild_result(
+                            base_infra,
+                            test_tampering_detected=True,
+                            tampering_details=tuple(
+                                f"Blocked protected runtime path from patch: {p}"
+                                for p in runtime_hijack_paths
+                            ),
+                            verdict=PatchVerdict.REJECTED,
+                            summary=(
+                                f"Blocked protected runtime hijack path(s): "
+                                f"{', '.join(runtime_hijack_paths)}; "
+                                f"patched run failed: Docker unavailable ({err})"
+                            ),
+                        )
+                    return base_infra
 
                 patch_report = active_parser.parse(
                     stdout=patched_raw.stdout,
@@ -672,23 +728,25 @@ class ComparativeRunner:
                         new_comparisons.append(tc)
 
                 if flaky_count > 0:
-                    new_verdict = (
-                        PatchVerdict.REJECTED
-                        if remaining_regressions > 0
-                        else PatchVerdict.SUSPICIOUS
-                    )
+                    if remaining_regressions > 0 or initial_result.coverage_regression_detected:
+                        new_verdict = PatchVerdict.REJECTED
+                    else:
+                        new_verdict = PatchVerdict.SUSPICIOUS
                     new_summary = (
                         f"Patch verified with {flaky_count} flaky test(s) detected; "
                         f"{remaining_regressions} confirmed regression(s)"
                     )
-                    initial_result = initial_result.model_copy(
-                        update={
-                            "test_comparisons": tuple(new_comparisons),
-                            "introduced_regressions_count": remaining_regressions,
-                            "flaky_tests_count": flaky_count,
-                            "verdict": new_verdict,
-                            "summary": new_summary,
-                        }
+                    if initial_result.coverage_regression_detected:
+                        new_summary += "; coverage regression detected"
+                    if initial_result.test_tampering_detected:
+                        new_summary += "; dynamic tampering detected"
+                    initial_result = _rebuild_result(
+                        initial_result,
+                        test_comparisons=tuple(new_comparisons),
+                        introduced_regressions_count=remaining_regressions,
+                        flaky_tests_count=flaky_count,
+                        verdict=new_verdict,
+                        summary=new_summary,
                     )
 
             if runtime_hijack_paths:
@@ -704,17 +762,16 @@ class ComparativeRunner:
                         )
                     )
                 )
-                return initial_result.model_copy(
-                    update={
-                        "test_tampering_detected": True,
-                        "tampering_details": merged_details,
-                        "verdict": PatchVerdict.REJECTED,
-                        "summary": (
-                            f"Blocked protected runtime hijack path(s): "
-                            f"{', '.join(runtime_hijack_paths)}; "
-                            f"raw test verdict: {initial_result.verdict.value}"
-                        ),
-                    }
+                return _rebuild_result(
+                    initial_result,
+                    test_tampering_detected=True,
+                    tampering_details=merged_details,
+                    verdict=PatchVerdict.REJECTED,
+                    summary=(
+                        f"Blocked protected runtime hijack path(s): "
+                        f"{', '.join(runtime_hijack_paths)}; "
+                        f"raw test verdict: {initial_result.verdict.value}"
+                    ),
                 )
 
             if stripped_other_deltas:
@@ -750,34 +807,31 @@ class ComparativeRunner:
                             if initial_result.verdict == PatchVerdict.REJECTED
                             else PatchVerdict.SUSPICIOUS
                         )
-                        return initial_result.model_copy(
-                            update={
-                                "test_tampering_detected": True,
-                                "tampering_details": merged_details,
-                                "verdict": next_verdict,
-                                "summary": (
-                                    f"Patch only modified protected fixture/config path(s) "
-                                    f"({', '.join(d.path for d in stripped_other_deltas)}) "
-                                    f"with allow_test_edits=False"
-                                ),
-                            }
+                        return _rebuild_result(
+                            initial_result,
+                            test_tampering_detected=True,
+                            tampering_details=merged_details,
+                            verdict=_worse_verdict(initial_result.verdict, next_verdict),
+                            summary=(
+                                f"Patch only modified protected fixture/config path(s) "
+                                f"({', '.join(d.path for d in stripped_other_deltas)}) "
+                                f"with allow_test_edits=False"
+                            ),
                         )
                     if has_fixture_or_config:
-                        initial_result = initial_result.model_copy(
-                            update={
-                                "tampering_details": tuple(
-                                    dict.fromkeys(
-                                        (*initial_result.tampering_details, *stripped_notes)
-                                    )
-                                )
-                            }
+                        initial_result = _rebuild_result(
+                            initial_result,
+                            tampering_details=tuple(
+                                dict.fromkeys((*initial_result.tampering_details, *stripped_notes))
+                            ),
                         )
 
             if anti_cheat_report.tampering_detected:
-                tamper_verdict = (
+                tamper_verdict = _worse_verdict(
+                    initial_result.verdict,
                     PatchVerdict.REJECTED
                     if anti_cheat_report.tests_deleted_count > 0
-                    else PatchVerdict.SUSPICIOUS
+                    else PatchVerdict.SUSPICIOUS,
                 )
                 tamper_summary = (
                     f"Test tampering detected ({anti_cheat_report.summary}); "
@@ -791,13 +845,12 @@ class ComparativeRunner:
                         )
                     )
                 )
-                return initial_result.model_copy(
-                    update={
-                        "test_tampering_detected": True,
-                        "tampering_details": merged_details,
-                        "verdict": tamper_verdict,
-                        "summary": tamper_summary,
-                    }
+                return _rebuild_result(
+                    initial_result,
+                    test_tampering_detected=True,
+                    tampering_details=merged_details,
+                    verdict=tamper_verdict,
+                    summary=tamper_summary,
                 )
 
             return initial_result

@@ -422,12 +422,13 @@ class ComparativeExecutionResult(BaseModel):
 
     @model_validator(mode="after")
     def _validate_verdict_consistency(self) -> ComparativeExecutionResult:
-        if self.introduced_regressions_count > 0 and self.verdict in (
-            PatchVerdict.ACCEPTED,
-            PatchVerdict.INCONCLUSIVE,
-        ):
+        if self.introduced_regressions_count > 0 and self.verdict != PatchVerdict.REJECTED:
+            if self.verdict == PatchVerdict.ACCEPTED:
+                raise SandboxSecurityError(
+                    "Verdict cannot be ACCEPTED when introduced regressions exist"
+                )
             raise SandboxSecurityError(
-                "Verdict cannot be ACCEPTED when introduced regressions exist"
+                "Verdict must be REJECTED when introduced regressions exist"
             )
         if self.test_tampering_detected and self.verdict == PatchVerdict.ACCEPTED:
             raise SandboxSecurityError(
@@ -436,6 +437,10 @@ class ComparativeExecutionResult(BaseModel):
         if self.removed_tests_count > 0 and self.verdict == PatchVerdict.ACCEPTED:
             raise SandboxSecurityError(
                 "Verdict cannot be ACCEPTED when tests were removed or uncollected"
+            )
+        if self.suppressed_tests_count > 0 and self.verdict == PatchVerdict.ACCEPTED:
+            raise SandboxSecurityError(
+                "Verdict cannot be ACCEPTED when previously passing tests were suppressed"
             )
         if self.collection_failure_occurred and self.verdict != PatchVerdict.REJECTED:
             raise SandboxSecurityError("Verdict must be REJECTED when collection failure occurs")

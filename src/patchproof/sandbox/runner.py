@@ -428,16 +428,27 @@ class OrphanSweeper:
                 if managed_label != "true":
                     continue
 
+                if max_age_seconds < 0.0:
+                    raise ValueError(f"max_age_seconds must be >= 0.0, got {max_age_seconds}")
+
                 current_time = time.time()
-                container_ts = float(timestamp_str) if timestamp_str.isdigit() else 0.0
+                container_ts = (
+                    float(timestamp_str)
+                    if (timestamp_str.isascii() and timestamp_str.isdigit())
+                    else 0.0
+                )
+                active_states = ("running", "created", "restarting", "paused")
 
                 if max_age_seconds > 0.0:
+                    # Never delete an active container with unknown/invalid timestamp
+                    if container_ts == 0.0 and status in active_states:
+                        continue
                     # Skip container if younger than max_age_seconds
                     if container_ts > 0.0 and (current_time - container_ts) < max_age_seconds:
                         continue
                 else:
-                    # When max_age_seconds is 0.0, protect actively running containers
-                    if status == "running":
+                    # When max_age_seconds is 0.0, protect active containers
+                    if status in active_states:
                         continue
 
                 rm_res = subprocess.run(
