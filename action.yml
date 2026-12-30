@@ -165,8 +165,14 @@ runs:
           ARGS+=("--html" "$INPUT_HTML_REPORT")
         fi
 
+        CERT_OUTPUT=""
         if [ -n "$INPUT_CERT" ]; then
-          ARGS+=("--cert" "$INPUT_CERT")
+          if [ -n "$INPUT_PRIVATE_KEY" ] || [ -n "${PATCHPROOF_PRIVATE_KEY_PEM:-}" ] || [ -n "${PATCHPROOF_PRIVATE_KEY_PATH:-}" ] || [ -n "${PATCHPROOF_HMAC_SECRET:-}" ]; then
+            ARGS+=("--cert" "$INPUT_CERT")
+            CERT_OUTPUT="$INPUT_CERT"
+          else
+            echo "patchproof-action: skipping --cert '$INPUT_CERT' (no private_key, PATCHPROOF_PRIVATE_KEY_PEM/PATH, or PATCHPROOF_HMAC_SECRET configured)."
+          fi
         fi
 
         if [ -n "$INPUT_IN_TOTO" ]; then
@@ -198,7 +204,7 @@ runs:
         esac
 
         echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
-        echo "cert_path=$INPUT_CERT" >> "$GITHUB_OUTPUT"
+        echo "cert_path=$CERT_OUTPUT" >> "$GITHUB_OUTPUT"
         echo "in_toto_path=$INPUT_IN_TOTO" >> "$GITHUB_OUTPUT"
         echo "summary_path=$SUMMARY_FILE" >> "$GITHUB_OUTPUT"
 
