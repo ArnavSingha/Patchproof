@@ -167,11 +167,11 @@ runs:
 
         CERT_OUTPUT=""
         if [ -n "$INPUT_CERT" ]; then
-          if [ -n "$INPUT_PRIVATE_KEY" ] || [ -n "${PATCHPROOF_PRIVATE_KEY_PEM:-}" ] || [ -n "${PATCHPROOF_PRIVATE_KEY_PATH:-}" ] || [ -n "${PATCHPROOF_HMAC_SECRET:-}" ]; then
+          if [ -n "$INPUT_PRIVATE_KEY" ] || [ -n "${PATCHPROOF_HMAC_SECRET:-}" ]; then
             ARGS+=("--cert" "$INPUT_CERT")
             CERT_OUTPUT="$INPUT_CERT"
           else
-            echo "patchproof-action: skipping --cert '$INPUT_CERT' (no private_key, PATCHPROOF_PRIVATE_KEY_PEM/PATH, or PATCHPROOF_HMAC_SECRET configured)."
+            echo "patchproof-action: skipping --cert '$INPUT_CERT' (no private_key or PATCHPROOF_HMAC_SECRET configured)."
           fi
         fi
 
