@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -10,6 +11,14 @@ import sys
 import pytest
 
 from patchproof.core.git_provider import get_head_diff
+
+
+def _child_env() -> dict[str, str]:
+    src_dir = str(pathlib.Path(__file__).resolve().parents[3] / "src")
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else src_dir
+    return env
 
 
 def _git(repo: pathlib.Path, *args: str) -> None:
@@ -71,6 +80,7 @@ def test_factory_evaluate_head_json_on_merge_commit(
         ],
         capture_output=True,
         text=True,
+        env=_child_env(),
         check=False,
     )
     assert proc.returncode == 0
@@ -102,6 +112,7 @@ def test_factory_evaluate_json_emits_valid_json_when_no_changes(
         ],
         capture_output=True,
         text=True,
+        env=_child_env(),
         check=False,
     )
     assert proc.returncode == 0
