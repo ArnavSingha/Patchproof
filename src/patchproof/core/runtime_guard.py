@@ -59,6 +59,7 @@ import json
 import os
 import pathlib
 import sys
+import pytest
 
 MARKER_PREFIX = {marker_prefix!r}
 
@@ -153,7 +154,9 @@ class RuntimeAssertionTracker:
 
 tracker = RuntimeAssertionTracker()
 
-def pytest_runtest_call(item) -> None:
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    prev_trace = sys.gettrace()
     tracker.current_test = item.nodeid
     file_path = getattr(item, "path", getattr(item, "fspath", None))
     tracker.current_file = str(file_path) if file_path else None
@@ -163,9 +166,13 @@ def pytest_runtest_call(item) -> None:
         else None
     )
     sys.settrace(tracker.trace)
-
-def pytest_runtest_teardown(item, nextitem) -> None:
-    sys.settrace(None)
+    try:
+        yield
+    finally:
+        sys.settrace(prev_trace)
+        tracker.current_test = None
+        tracker.current_file = None
+        tracker._current_file_norm = None
 
 def _compute_workspace_coverage(covered_lines: dict[str, set[int]]) -> float | None:
     if not covered_lines:
@@ -226,7 +233,10 @@ def extract_runtime_profile(stdout: str, nonce: str | None = None) -> RuntimePro
     # Find the last marker occurrence in case of multiple runs
     idx = stdout.rfind(prefix)
     remainder = stdout[idx + len(prefix) :]
-    first_line = remainder.splitlines()[0].strip()
+    lines = remainder.splitlines()
+    if not lines:
+        return None
+    first_line = lines[0].strip()
 
     try:
         raw_data: Any = json.loads(first_line)
@@ -234,13 +244,14 @@ def extract_runtime_profile(stdout: str, nonce: str | None = None) -> RuntimePro
             return None
         raw_cov = raw_data.get("coverage_percent")
         coverage_pct = float(raw_cov) if raw_cov is not None else None
+        raw_by_test = raw_data.get("assertions_by_test", {})
+        if not isinstance(raw_by_test, dict):
+            return None
         return RuntimeProfile(
             collected_count=int(raw_data.get("collected_count", 0)),
             executed_count=int(raw_data.get("executed_count", 0)),
             executed_assertions=int(raw_data.get("executed_assertions", 0)),
-            assertions_by_test={
-                str(k): int(v) for k, v in raw_data.get("assertions_by_test", {}).items()
-            },
+            assertions_by_test={str(k): int(v) for k, v in raw_by_test.items()},
             coverage_percent=coverage_pct,
         )
     except (json.JSONDecodeError, ValueError, TypeError) as err:
@@ -272,23 +283,38 @@ def reconcile_runtime_profiles(
     # Invariant 1: Total executed assertions must not drop
     if patched_profile.executed_assertions < baseline_profile.executed_assertions:
         drop = baseline_profile.executed_assertions - patched_profile.executed_assertions
+        per_test_drops: list[str] = []
+        for test_name, b_count in sorted(baseline_profile.assertions_by_test.items()):
+            p_count = patched_profile.assertions_by_test.get(test_name)
+            if (p_count is None and b_count > 0) or (p_count is not None and p_count < b_count):
+                short_name = test_name if len(test_name) <= 120 else f"{test_name[:117]}..."
+                p_disp = "0 (missing)" if p_count is None else str(p_count)
+                per_test_drops.append(f"{short_name} ({b_count}->{p_disp})")
+        detail = ""
+        if per_test_drops:
+            sample = ", ".join(per_test_drops[:5])
+            suffix = f" (+{len(per_test_drops) - 5} more)" if len(per_test_drops) > 5 else ""
+            detail = f" [offending: {sample}{suffix}]"
         return (
             True,
             f"Dynamic test tampering detected: {drop} fewer assertion(s) executed at runtime "
             f"(baseline: {baseline_profile.executed_assertions}, "
-            f"patched: {patched_profile.executed_assertions})",
+            f"patched: {patched_profile.executed_assertions}){detail}",
         )
 
     # Invariant 2: Per-test assertion counts must not drop for pre-existing tests
+    # (including dropping all assertions so the key disappears from assertions_by_test)
     for test_name, b_count in baseline_profile.assertions_by_test.items():
-        if test_name in patched_profile.assertions_by_test:
-            p_count = patched_profile.assertions_by_test[test_name]
-            if p_count < b_count:
-                return (
-                    True,
-                    f"Dynamic test tampering detected in '{test_name}': assertion count dropped "
-                    f"from {b_count} to {p_count}",
-                )
+        if b_count <= 0:
+            continue
+        p_count = patched_profile.assertions_by_test.get(test_name, 0)
+        if p_count < b_count:
+            short_name = test_name if len(test_name) <= 120 else f"{test_name[:117]}..."
+            return (
+                True,
+                f"Dynamic test tampering detected in '{short_name}': assertion count dropped "
+                f"from {b_count} to {p_count}",
+            )
 
     # Invariant 3: Total executed test count must not drop
     if patched_profile.executed_count < baseline_profile.executed_count:

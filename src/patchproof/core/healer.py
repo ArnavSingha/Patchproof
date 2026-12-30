@@ -49,6 +49,8 @@ class AutonomousHealer:
         disambiguate_flakes: bool = False,
     ) -> HealResult:
         """Iteratively verify and repair a patch until regression-free or bounded limit."""
+        if max_iterations < 1:
+            raise ValueError(f"max_iterations must be >= 1, got {max_iterations}")
         current_patch = initial_patch
         last_result: ComparativeExecutionResult | None = None
 

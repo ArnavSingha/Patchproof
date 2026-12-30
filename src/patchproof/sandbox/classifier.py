@@ -74,6 +74,20 @@ class RegressionClassifier:
                 summary="Patched execution was terminated by Linux cgroup OOM killer",
             )
 
+        if patched_result.failure_reason in (
+            SandboxFailureReason.DOCKER_UNAVAILABLE,
+            SandboxFailureReason.UNSUPPORTED_ENGINE,
+        ):
+            return ComparativeExecutionResult(
+                baseline_result=baseline_result,
+                patched_result=patched_result,
+                verdict=PatchVerdict.INFRASTRUCTURE_FAILURE,
+                summary=self._summarize_failure(
+                    "Patched run infrastructure failure",
+                    patched_result,
+                ),
+            )
+
         if patched_result.failure_reason == SandboxFailureReason.SETUP_ERROR:
             err_msg = patched_result.stderr or "Setup error"
             return ComparativeExecutionResult(
@@ -228,6 +242,12 @@ class RegressionClassifier:
             patched_coverage_percent=patch_cov,
             coverage_delta=cov_delta,
             coverage_regression_detected=cov_regression,
+            baseline_assertions_count=(
+                base_profile.executed_assertions if base_profile is not None else None
+            ),
+            patched_assertions_count=(
+                patch_profile.executed_assertions if patch_profile is not None else None
+            ),
             summary=summary,
         )
 
@@ -281,10 +301,13 @@ class RegressionClassifier:
             )
 
         # 7. Suppression alert
-        if b_outcome == TestOutcome.PASS and p_outcome == TestOutcome.SKIPPED:
+        if b_outcome == TestOutcome.PASS and p_outcome in (
+            TestOutcome.SKIPPED,
+            TestOutcome.XFAIL,
+        ):
             return (
                 RegressionClassification.SUPPRESSION_ALERT,
-                "Suppression: passing test became skipped in patched code",
+                f"Suppression: passing test became {p_outcome.value} in patched code",
             )
 
         # 8. Pre-existing skip
