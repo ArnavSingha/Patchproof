@@ -157,6 +157,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable automatic cached dependency image resolution for Python repositories",
     )
     verify_parser.add_argument(
+        "--memory-limit-mb",
+        type=int,
+        default=1024,
+        metavar="MB",
+        help="Container memory limit in MB (128-4096, default: 1024)",
+    )
+    verify_parser.add_argument(
         "--sbfl-algorithm",
         choices=["ochiai", "tarantula", "dstar", "zoltar", "barinel", "ensemble"],
         default="ensemble",

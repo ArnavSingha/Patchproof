@@ -26,7 +26,12 @@ from patchproof.exceptions import (
 )
 from patchproof.factory.blast_radius import BlastRadiusClassifier
 from patchproof.factory.engine import FactoryEngine, GateResult
-from patchproof.factory.models import FactoryLineage, HybridLoopState
+from patchproof.factory.models import (
+    BlastRadiusReport,
+    FactoryLineage,
+    HybridLoopState,
+    RiskLevel,
+)
 from patchproof.models.patch import CanonicalPatch
 from patchproof.models.sandbox import (
     ComparativeExecutionResult,
@@ -127,7 +132,18 @@ def handle_factory(args: Namespace, cli_mod: ModuleType) -> int:
             try:
                 eval_patch = cli_mod.get_uncommitted_diff(target_repo)
             except NoChangesDetectedError:
-                sys.stdout.write("patchproof: working tree is clean; no changes to evaluate.\n")
+                if args.json:
+                    empty_report = BlastRadiusReport(
+                        risk_level=RiskLevel.LOW,
+                        lineage=FactoryLineage.LINEAGE_A,
+                        is_contained=True,
+                        rationale="Working tree is clean; no changes to evaluate.",
+                    )
+                    sys.stdout.write(empty_report.model_dump_json(indent=2) + "\n")
+                else:
+                    sys.stdout.write(
+                        "patchproof: working tree is clean; no changes to evaluate.\n"
+                    )
                 return int(cli_mod.ExitCode.ACCEPTED)
             except GitRepositoryError as err:
                 sys.stderr.write(f"patchproof: error: {err}\n")
@@ -136,7 +152,16 @@ def handle_factory(args: Namespace, cli_mod: ModuleType) -> int:
             try:
                 eval_patch = cli_mod.get_head_diff(target_repo)
             except NoChangesDetectedError:
-                sys.stdout.write("patchproof: HEAD commit introduces no diff changes.\n")
+                if args.json:
+                    empty_report = BlastRadiusReport(
+                        risk_level=RiskLevel.LOW,
+                        lineage=FactoryLineage.LINEAGE_A,
+                        is_contained=True,
+                        rationale="HEAD commit introduces no diff changes.",
+                    )
+                    sys.stdout.write(empty_report.model_dump_json(indent=2) + "\n")
+                else:
+                    sys.stdout.write("patchproof: HEAD commit introduces no diff changes.\n")
                 return int(cli_mod.ExitCode.ACCEPTED)
             except GitRepositoryError as err:
                 sys.stderr.write(f"patchproof: error: {err}\n")
@@ -447,6 +472,7 @@ def handle_verify(args: Namespace, cli_mod: ModuleType) -> int:
             auto_deps=not getattr(args, "no_auto_deps", False),
             parallel=getattr(args, "parallel", False),
             python_hash_seed=getattr(args, "python_hash_seed", None),
+            memory_limit_mb=getattr(args, "memory_limit_mb", 1024),
         )
         outcome = service.verify(request)
     except VerificationConfigurationError as err:
