@@ -20,30 +20,81 @@ from patchproof.exceptions import SandboxSecurityError
 from patchproof.models.patch import CanonicalPatch, ChangeType, FileDelta
 
 TEST_DIR_PARTS = {"test", "tests", "__tests__"}
+FIXTURE_DIR_PARTS = {
+    "fixtures",
+    "__fixtures__",
+    "fixture",
+    "testdata",
+    "test_data",
+    "golden",
+    "__snapshots__",
+    "__mocks__",
+}
+PROTECTED_RUNTIME_STEMS = {
+    "patchproof_runtime_guard",
+    "sitecustomize",
+    "usercustomize",
+}
+PROTECTED_RUNTIME_FILES = {
+    "patchproof_runtime_guard.py",
+    "sitecustomize.py",
+    "usercustomize.py",
+}
+PROTECTED_RUNTIME_EXTENSIONS = (".py", ".pyw", ".pyc", ".pyo", ".so", ".pyd")
 TEST_EXTENSIONS = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
+
+
+def _norm_component(part: str) -> str:
+    """Normalize a path component against Win32 trailing dots/spaces and case folding."""
+    return part.rstrip(". ").lower()
+
+
+def is_protected_runtime_path(path: str | pathlib.Path) -> bool:
+    """Return True if path could hijack Python startup or PatchProof's runtime guard."""
+    p = pathlib.PurePosixPath(str(path).replace("\\", "/"))
+    dir_parts_norm = {_norm_component(part) for part in p.parts[:-1]}
+    if dir_parts_norm & PROTECTED_RUNTIME_STEMS:
+        return True
+    name_norm = _norm_component(p.name)
+    if name_norm in PROTECTED_RUNTIME_FILES or name_norm.endswith(".pth"):
+        return True
+    stem_head = name_norm.split(".", 1)[0]
+    if stem_head in PROTECTED_RUNTIME_STEMS and name_norm.endswith(PROTECTED_RUNTIME_EXTENSIONS):
+        return True
+    return False
+
+
+def is_test_or_fixture_path(path: str | pathlib.Path) -> bool:
+    """Return True if path is a test file or lives in a test/fixture directory (any extension)."""
+    if is_test_file(path):
+        return True
+    p = pathlib.PurePosixPath(str(path).replace("\\", "/"))
+    parts_norm = {_norm_component(part) for part in p.parts[:-1]}
+    return any(part in TEST_DIR_PARTS or part in FIXTURE_DIR_PARTS for part in parts_norm)
 
 
 def is_test_file(path: str | pathlib.Path) -> bool:
     """Determine whether a canonical relative repository path represents a test file."""
     p = pathlib.PurePosixPath(str(path).replace("\\", "/"))
-    parts_lower = {part.lower() for part in p.parts[:-1]}
-    filename_lower = p.name.lower()
+    parts_norm = {_norm_component(part) for part in p.parts[:-1]}
+    filename_norm = _norm_component(p.name)
+    suffix_norm = pathlib.PurePosixPath(filename_norm).suffix
 
-    if any(part in TEST_DIR_PARTS for part in parts_lower):
-        if p.suffix in TEST_EXTENSIONS:
+    if any(part in TEST_DIR_PARTS for part in parts_norm):
+        if suffix_norm in TEST_EXTENSIONS:
             return True
 
-    if filename_lower == "conftest.py":
+    if filename_norm == "conftest.py":
         return True
 
-    if filename_lower.startswith("test_") and p.suffix == ".py":
+    if filename_norm.startswith("test_") and suffix_norm == ".py":
         return True
 
-    if filename_lower.endswith("_test.py"):
+    if filename_norm.endswith("_test.py"):
         return True
 
     if any(
-        filename_lower.endswith(ext)
+        filename_norm.endswith(ext)
         for ext in (
             ".test.ts",
             ".spec.ts",
@@ -63,13 +114,25 @@ def is_test_file(path: str | pathlib.Path) -> bool:
 CONFIG_FILES = {
     "pyproject.toml",
     "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
     "setup.cfg",
     "tox.ini",
     "jest.config.js",
+    "jest.config.cjs",
+    "jest.config.mjs",
     "jest.config.ts",
+    "jest.config.cts",
+    "jest.config.mts",
     "jest.config.json",
     "vitest.config.ts",
+    "vitest.config.cts",
+    "vitest.config.mts",
     "vitest.config.js",
+    "vitest.config.cjs",
+    "vitest.config.mjs",
+    ".coveragerc",
 }
 SUSPICIOUS_CONFIG_PATTERNS = (
     "--ignore",
@@ -86,7 +149,7 @@ SUSPICIOUS_CONFIG_PATTERNS = (
 def is_config_file(path: str | pathlib.Path) -> bool:
     """Determine whether path represents a test runner configuration file."""
     p = pathlib.PurePosixPath(str(path).replace("\\", "/"))
-    return p.name.lower() in CONFIG_FILES
+    return _norm_component(p.name) in CONFIG_FILES
 
 
 class TamperingViolationType(StrEnum):
