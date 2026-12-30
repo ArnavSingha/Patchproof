@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import pathlib
+import re
 import secrets
 import shutil
 import stat
@@ -68,14 +69,35 @@ BASELINE_INFRASTRUCTURE_FAILURES = (
 )
 
 
+_PYTHON_EXE_RE = re.compile(r"python(?:\d+(?:\.\d+)*)?[dtu]?(?:\.exe)?")
+_PYTHON_VALUE_FLAGS = {"-W", "-X", "--check-hash-based-pycs", "-Q"}
+
+
 def _is_python_pytest_entrypoint(entrypoint: tuple[str, ...]) -> bool:
     """Return True only when the container entrypoint invokes pytest."""
     if not entrypoint:
         return False
-    exe = pathlib.Path(entrypoint[0]).name.lower()
-    if exe == "pytest":
+    exe = pathlib.PurePosixPath(entrypoint[0].replace("\\", "/")).name.lower()
+    if exe in ("pytest", "py.test", "pytest.exe", "py.test.exe"):
         return True
-    return exe.startswith("python") and "pytest" in entrypoint
+    if not _PYTHON_EXE_RE.fullmatch(exe):
+        return False
+    idx = 1
+    while idx < len(entrypoint):
+        arg = entrypoint[idx]
+        if arg in ("-c", "-", "--"):
+            return False
+        if arg in _PYTHON_VALUE_FLAGS:
+            idx += 2
+            continue
+        if arg == "-m":
+            return idx + 1 < len(entrypoint) and entrypoint[idx + 1] == "pytest"
+        if arg.startswith("-m"):
+            return arg == "-mpytest"
+        if not arg.startswith("-"):
+            return False
+        idx += 1
+    return False
 
 
 def _partition_patch_deltas(
