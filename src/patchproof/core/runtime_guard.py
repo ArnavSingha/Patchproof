@@ -75,6 +75,46 @@ class RuntimeAssertionTracker:
         )
         self.covered_lines: dict[str, set[int]] = {{}}
         self._assert_lines_cache: dict[str, set[int]] = {{}}
+        self._path_info_cache: dict[str, tuple[str, bool, bool]] = {{}}
+
+    def _path_info(self, filename: str) -> tuple[str, bool, bool]:
+        """Return cached (norm_realpath, in_workspace_non_guard, is_coverage_candidate)."""
+        cached = self._path_info_cache.get(filename)
+        if cached is not None:
+            return cached
+        if not filename.endswith(".py"):
+            info = ("", False, False)
+            self._path_info_cache[filename] = info
+            return info
+        abs_f = os.path.normcase(os.path.realpath(filename))
+        try:
+            in_workspace = (
+                os.path.commonpath([abs_f, self.workspace_root]) == self.workspace_root
+            )
+        except ValueError:
+            in_workspace = False
+        if not in_workspace or abs_f == self._guard_path:
+            info = (abs_f, False, False)
+            self._path_info_cache[filename] = info
+            return info
+        rel = os.path.relpath(abs_f, self.workspace_root).replace("\\\\", "/")
+        parts = {{p.lower() for p in rel.split("/")[:-1]}}
+        fname = rel.split("/")[-1].lower()
+        is_cov = fname != "conftest.py" and not (
+            parts
+            & {{
+                "tests",
+                "test",
+                "__tests__",
+                "fixtures",
+                "__fixtures__",
+                "fixture",
+                "testdata",
+            }}
+        )
+        info = (abs_f, True, is_cov)
+        self._path_info_cache[filename] = info
+        return info
 
     def _assert_lines_for_file(self, filename: str) -> set[int]:
         cached = self._assert_lines_cache.get(filename)
@@ -101,41 +141,14 @@ class RuntimeAssertionTracker:
 
     def trace(self, frame, event, arg):
         if event == "line":
-            filename = frame.f_code.co_filename
-            if not filename.endswith(".py"):
-                return self.trace
-            abs_f = os.path.normcase(os.path.realpath(filename))
-            try:
-                in_workspace = (
-                    os.path.commonpath([abs_f, self.workspace_root]) == self.workspace_root
-                )
-            except ValueError:
-                in_workspace = False
-            if not in_workspace or abs_f == self._guard_path:
+            abs_f, in_workspace, is_cov = self._path_info(frame.f_code.co_filename)
+            if not in_workspace:
                 return self.trace
             if self.current_test and frame.f_lineno in self._assert_lines_for_file(abs_f):
                 self.assertions += 1
                 self.by_test[self.current_test] = self.by_test.get(self.current_test, 0) + 1
-            if abs_f != self._current_file_norm:
-                rel = os.path.relpath(abs_f, self.workspace_root).replace("\\\\", "/")
-                parts = {{p.lower() for p in rel.split("/")[:-1]}}
-                fname = rel.split("/")[-1].lower()
-                if (
-                    fname != "conftest.py"
-                    and not (
-                        parts
-                        & {{
-                            "tests",
-                            "test",
-                            "__tests__",
-                            "fixtures",
-                            "__fixtures__",
-                            "fixture",
-                            "testdata",
-                        }}
-                    )
-                ):
-                    self.covered_lines.setdefault(abs_f, set()).add(frame.f_lineno)
+            if is_cov and abs_f != self._current_file_norm:
+                self.covered_lines.setdefault(abs_f, set()).add(frame.f_lineno)
         return self.trace
 
 tracker = RuntimeAssertionTracker()

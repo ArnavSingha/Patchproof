@@ -250,3 +250,48 @@ def test_extract_runtime_profile_rejects_spoofed_or_wrong_nonce() -> None:
     profile = extract_runtime_profile(valid_stdout, nonce="abc123")
     assert profile is not None
     assert profile.executed_assertions == 6
+
+
+def test_runtime_guard_caches_path_info_per_file(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """trace() must resolve realpath once per filename, not on every line event."""
+    import os
+    import types
+    from unittest.mock import patch
+
+    monkeypatch.chdir(tmp_path)
+    app_file = tmp_path / "src" / "app.py"
+    app_file.parent.mkdir(parents=True)
+    app_file.write_text("def f():\n    x = 1\n    return x\n", encoding="utf-8")
+
+    mod = types.ModuleType("guard_cache_test")
+    exec(generate_runtime_guard_plugin(nonce="cache"), mod.__dict__)
+    tracker = mod.tracker
+    tracker.current_test = "test_a.py::test_a"
+    tracker.current_file = str(tmp_path / "test_a.py")
+
+    frame = types.SimpleNamespace(
+        f_code=types.SimpleNamespace(co_filename=str(app_file)),
+        f_lineno=2,
+    )
+    orig_realpath = os.path.realpath
+    with patch("os.path.realpath", wraps=orig_realpath) as mock_rp:
+        for _ in range(50):
+            tracker.trace(frame, "line", None)
+    assert mock_rp.call_count == 1
+    assert tracker.covered_lines
+
+
+def test_docker_command_builder_uses_workspace_tmpfs_size_mb(tmp_path: pathlib.Path) -> None:
+    """DockerCommandBuilder must honor ResourceLimits.workspace_tmpfs_size_mb."""
+    from patchproof.models.sandbox import ContainerConfig, ResourceLimits
+    from patchproof.sandbox.docker_cli import DockerCommandBuilder
+
+    (tmp_path / ".git").mkdir()
+    cfg = ContainerConfig(
+        host_repo_path=str(tmp_path),
+        resources=ResourceLimits(workspace_tmpfs_size_mb=512),
+    )
+    cmd = DockerCommandBuilder(cfg).build()
+    assert "type=tmpfs,destination=/tmp,tmpfs-size=512m,tmpfs-mode=1777" in cmd
