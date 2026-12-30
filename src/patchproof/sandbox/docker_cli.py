@@ -198,10 +198,11 @@ class DockerCommandBuilder:
                 ]
             )
 
+        tmpfs_size_mb = self.config.resources.workspace_tmpfs_size_mb
         cmd.extend(
             [
                 "--mount",
-                "type=tmpfs,destination=/tmp,tmpfs-size=64m,tmpfs-mode=1777",
+                f"type=tmpfs,destination=/tmp,tmpfs-size={tmpfs_size_mb}m,tmpfs-mode=1777",
             ]
         )
 
