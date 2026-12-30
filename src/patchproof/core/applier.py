@@ -21,11 +21,38 @@ from patchproof.models.patch import (
 
 
 def _resolve_and_validate_path(target_base: pathlib.Path, rel_path: str) -> pathlib.Path:
-    """Resolve file path within target_base, rejecting any directory traversal or symlinks."""
-    target_candidate = target_base / rel_path
-    if target_candidate.is_symlink():
-        raise SandboxSecurityError(f"Patch cannot target a symbolic link: {rel_path}")
+    """Resolve file path within target_base, rejecting traversal, junctions, or symlinks."""
+    normalized = rel_path.replace("\\", "/")
+    win_path = pathlib.PureWindowsPath(rel_path)
+    posix_path = pathlib.PurePosixPath(normalized)
+    if (
+        normalized.startswith("/")
+        or posix_path.is_absolute()
+        or win_path.is_absolute()
+        or bool(win_path.drive)
+    ):
+        raise SandboxSecurityError(f"Patch path must be relative: {rel_path}")
 
+    clean_parts: list[str] = []
+    current = target_base
+    for part in posix_path.parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise SandboxSecurityError(f"Patch path traversal attempted: {rel_path}")
+        if part.endswith((".", " ")) or ":" in part:
+            raise SandboxSecurityError(f"Patch contains unsafe path component: {rel_path}")
+        clean_parts.append(part)
+        current = current / part
+        if current.is_symlink():
+            raise SandboxSecurityError(f"Patch cannot target a symbolic link: {rel_path}")
+        if getattr(current, "is_junction", lambda: False)():
+            raise SandboxSecurityError(f"Patch cannot target a junction: {rel_path}")
+
+    if not clean_parts:
+        raise SandboxSecurityError(f"Patch target cannot be the workspace root: {rel_path}")
+
+    target_candidate = target_base.joinpath(*clean_parts)
     resolved = target_candidate.resolve()
     if resolved == target_base:
         raise SandboxSecurityError(f"Patch target cannot be the workspace root: {rel_path}")

@@ -9,6 +9,7 @@ from patchproof.models.sandbox import (
     ContainerConfig,
     ExecutionResult,
     PatchVerdict,
+    SandboxFailureReason,
 )
 from patchproof.sandbox.comparative import ComparativeRunner
 
@@ -40,17 +41,18 @@ def test_concurrent_staging_git_repo(
     engine = ComparativeRunner(runner=mock_runner)
 
     patch_str = (
-        "diff --git a/test_dummy.py b/test_dummy.py\n"
-        "--- a/test_dummy.py\n"
-        "+++ b/test_dummy.py\n"
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
         "@@ -1 +1 @@\n"
-        "-def test_ok(): assert True\n"
-        "+def test_ok(): assert 1 == 1\n"
+        "-X = 1\n"
+        "+X = 2\n"
     )
 
     with (
         patch("patchproof.sandbox.comparative.is_git_repository", return_value=True),
         patch("patchproof.sandbox.comparative.export_git_tree", return_value=True) as mock_export,
+        patch("patchproof.sandbox.comparative.apply_patch") as mock_apply,
     ):
         result = engine.run(
             patch=patch_str,
@@ -58,7 +60,14 @@ def test_concurrent_staging_git_repo(
         )
 
         assert mock_export.call_count == 2
-        assert result.verdict in (PatchVerdict.ACCEPTED, PatchVerdict.REJECTED)
+        assert mock_apply.call_count == 1
+        assert mock_runner.run.call_count == 2
+        assert result.patched_result.failure_reason == SandboxFailureReason.NONE
+        assert result.verdict in (
+            PatchVerdict.ACCEPTED,
+            PatchVerdict.REJECTED,
+            PatchVerdict.INCONCLUSIVE,
+        )
 
 
 def test_sparse_staging_when_common_ancestor_detected(dummy_config: ContainerConfig) -> None:
@@ -187,21 +196,24 @@ def test_comparative_runner_invokes_ensure_container_readable(
         duration_seconds=0.1,
     )
     engine = ComparativeRunner(runner=mock_runner)
+    repo = pathlib.Path(dummy_config.host_repo_path)
+    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
     patch_str = (
-        "diff --git a/test_dummy.py b/test_dummy.py\n"
-        "--- a/test_dummy.py\n"
-        "+++ b/test_dummy.py\n"
+        "diff --git a/app.py b/app.py\n"
+        "--- a/app.py\n"
+        "+++ b/app.py\n"
         "@@ -1 +1 @@\n"
-        "-def test_ok(): assert True\n"
-        "+def test_ok(): assert 1 == 1\n"
+        "-VALUE = 1\n"
+        "+VALUE = 2\n"
     )
 
     with (
         patch("patchproof.sandbox.comparative.is_git_repository", return_value=False),
         patch("patchproof.sandbox.comparative._ensure_container_readable") as mock_readable,
     ):
-        engine.run(patch=patch_str, config=dummy_config)
+        res = engine.run(patch=patch_str, config=dummy_config)
 
+    assert res.patched_result.failure_reason == SandboxFailureReason.NONE
     assert mock_readable.call_count == 2
 
 

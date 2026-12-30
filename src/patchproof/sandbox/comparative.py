@@ -9,11 +9,12 @@ import secrets
 import shutil
 import stat
 import tempfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from patchproof.core.applier import apply_patch
 from patchproof.core.git_provider import export_git_tree, is_git_repository
-from patchproof.core.normalizer import parse_patch
+from patchproof.core.normalizer import _clean_path, parse_patch
 from patchproof.core.runtime_guard import generate_runtime_guard_plugin
 from patchproof.core.search_replace import SEARCH_START, parse_search_replace
 from patchproof.core.sparse_tree import (
@@ -29,7 +30,7 @@ from patchproof.exceptions import (
     SandboxSecurityError,
     UnsupportedDockerEngineError,
 )
-from patchproof.models.patch import CanonicalPatch
+from patchproof.models.patch import CanonicalPatch, FileDelta
 from patchproof.models.sandbox import (
     ComparativeExecutionResult,
     ComparativeTestCase,
@@ -75,6 +76,58 @@ def _is_python_pytest_entrypoint(entrypoint: tuple[str, ...]) -> bool:
     if exe == "pytest":
         return True
     return exe.startswith("python") and "pytest" in entrypoint
+
+
+def _partition_patch_deltas(
+    patch: CanonicalPatch, *, allow_test_edits: bool
+) -> tuple[CanonicalPatch, tuple[str, ...], tuple[FileDelta, ...]]:
+    """Strip protected deltas, returning (patch_to_apply, runtime_hijack_paths, stripped_deltas).
+
+    Runtime-hijack paths (e.g. ``sitecustomize*``, ``usercustomize*``, ``*.pth``,
+    ``patchproof_runtime_guard*``) are ALWAYS stripped even when ``allow_test_edits=True``.
+    """
+    from patchproof.core.anti_cheat import (
+        is_config_file,
+        is_protected_runtime_path,
+        is_test_or_fixture_path,
+    )
+
+    def _touches(delta: FileDelta, pred: Callable[[str | pathlib.Path], bool]) -> bool:
+        if pred(delta.path):
+            return True
+        return bool(delta.old_path and pred(_clean_path(delta.old_path)))
+
+    kept: list[FileDelta] = []
+    runtime_hijack_paths: list[str] = []
+    stripped_other: list[FileDelta] = []
+
+    for delta in patch.file_deltas:
+        if _touches(delta, is_protected_runtime_path):
+            runtime_hijack_paths.append(delta.path)
+            continue
+        if not allow_test_edits and (
+            _touches(delta, is_test_or_fixture_path) or _touches(delta, is_config_file)
+        ):
+            stripped_other.append(delta)
+            continue
+        kept.append(delta)
+
+    filtered = patch.model_copy(update={"file_deltas": tuple(kept)})
+    return filtered, tuple(runtime_hijack_paths), tuple(stripped_other)
+
+
+def build_app_only_patch(patch: CanonicalPatch) -> CanonicalPatch:
+    """Strip test, fixture, config, and startup-hijack deltas for baseline verification."""
+    filtered, _, _ = _partition_patch_deltas(patch, allow_test_edits=False)
+    return filtered
+
+
+def _write_runtime_guard(staging_dir: pathlib.Path, guard_source: str) -> None:
+    """Write runtime guard without following an attacker-planted symlink."""
+    guard_path = staging_dir / "patchproof_runtime_guard.py"
+    if guard_path.is_symlink():
+        guard_path.unlink()
+    guard_path.write_text(guard_source, encoding="utf-8")
 
 
 def _ensure_container_readable(staging_root: pathlib.Path) -> None:
@@ -335,15 +388,11 @@ class ComparativeRunner:
 
             # Inject PatchProof dynamic runtime assertion guard only for pytest entrypoints
             guard_nonce: str | None = None
+            guard_source: str | None = None
             if _is_python_pytest_entrypoint(config.entrypoint_command):
                 guard_nonce = secrets.token_hex(16)
                 guard_source = generate_runtime_guard_plugin(nonce=guard_nonce)
-                (baseline_staging / "patchproof_runtime_guard.py").write_text(
-                    guard_source, encoding="utf-8"
-                )
-                (patched_staging / "patchproof_runtime_guard.py").write_text(
-                    guard_source, encoding="utf-8"
-                )
+                _write_runtime_guard(baseline_staging, guard_source)
 
                 # Enable auto-loading of runtime guard plugin and direct pytest cache to /tmp
                 current_env = dict(config.environment.env_vars)
@@ -371,14 +420,21 @@ class ComparativeRunner:
                 update={"host_repo_path": str(patched_staging), "environment": guarded_env}
             )
             active_parser = self._custom_parser or select_parser(config.entrypoint_command)
+            patch_to_apply, runtime_hijack_paths, stripped_other_deltas = _partition_patch_deltas(
+                canonical_patch, allow_test_edits=allow_test_edits
+            )
 
             if parallel:
                 patch_apply_err: str | None = None
-                try:
-                    apply_patch(canonical_patch, patched_staging)
+                if patch_to_apply.file_deltas:
+                    try:
+                        apply_patch(patch_to_apply, patched_staging)
+                    except (PatchApplicationError, SandboxSecurityError) as err:
+                        patch_apply_err = f"Patch application failed: {err}"
+                if patch_apply_err is None:
+                    if guard_source is not None:
+                        _write_runtime_guard(patched_staging, guard_source)
                     _ensure_container_readable(patched_staging)
-                except (PatchApplicationError, SandboxSecurityError) as err:
-                    patch_apply_err = f"Patch application failed: {err}"
 
                 try:
                     if patch_apply_err is not None:
@@ -493,16 +549,20 @@ class ComparativeRunner:
                     return self.classifier.classify(baseline_result, baseline_result)
 
                 # Step 4: Apply patch to patched staging workspace
-                try:
-                    apply_patch(canonical_patch, patched_staging)
-                except (PatchApplicationError, SandboxSecurityError) as err:
-                    synthetic_patched = ExecutionResult(
-                        exit_code=1,
-                        stderr=f"Patch application failed: {err}",
-                        duration_seconds=0.0,
-                        failure_reason=SandboxFailureReason.SETUP_ERROR,
-                    )
-                    return self.classifier.classify(baseline_result, synthetic_patched)
+                if patch_to_apply.file_deltas:
+                    try:
+                        apply_patch(patch_to_apply, patched_staging)
+                    except (PatchApplicationError, SandboxSecurityError) as err:
+                        synthetic_patched = ExecutionResult(
+                            exit_code=1,
+                            stderr=f"Patch application failed: {err}",
+                            duration_seconds=0.0,
+                            failure_reason=SandboxFailureReason.SETUP_ERROR,
+                        )
+                        return self.classifier.classify(baseline_result, synthetic_patched)
+
+                if guard_source is not None:
+                    _write_runtime_guard(patched_staging, guard_source)
 
                 # Ensure UID 10001 inside Linux containers can traverse/read patched staging
                 _ensure_container_readable(patched_staging)
@@ -608,6 +668,88 @@ class ComparativeRunner:
                             "summary": new_summary,
                         }
                     )
+
+            if runtime_hijack_paths:
+                hijack_notes = tuple(
+                    f"Blocked protected runtime path from patch: {p}" for p in runtime_hijack_paths
+                )
+                merged_details = tuple(
+                    dict.fromkeys(
+                        (
+                            *initial_result.tampering_details,
+                            *hijack_notes,
+                            *(v.details for v in anti_cheat_report.violations),
+                        )
+                    )
+                )
+                return initial_result.model_copy(
+                    update={
+                        "test_tampering_detected": True,
+                        "tampering_details": merged_details,
+                        "verdict": PatchVerdict.REJECTED,
+                        "summary": (
+                            f"Blocked protected runtime hijack path(s): "
+                            f"{', '.join(runtime_hijack_paths)}; "
+                            f"raw test verdict: {initial_result.verdict.value}"
+                        ),
+                    }
+                )
+
+            if stripped_other_deltas:
+                from patchproof.core.anti_cheat import (
+                    _norm_component,
+                    is_config_file,
+                    is_test_file,
+                )
+
+                stripped_notes = tuple(
+                    f"Stripped protected path from baseline verification: {d.path}"
+                    for d in stripped_other_deltas
+                )
+
+                def _is_fixture_or_config_delta(delta: FileDelta) -> bool:
+                    name_norm = _norm_component(
+                        pathlib.PurePosixPath(delta.path.replace("\\", "/")).name
+                    )
+                    if name_norm == "conftest.py" or is_config_file(delta.path):
+                        return True
+                    return not is_test_file(delta.path)
+
+                has_fixture_or_config = any(
+                    _is_fixture_or_config_delta(d) for d in stripped_other_deltas
+                )
+                if not anti_cheat_report.tampering_detected:
+                    if not patch_to_apply.file_deltas and has_fixture_or_config:
+                        merged_details = tuple(
+                            dict.fromkeys((*initial_result.tampering_details, *stripped_notes))
+                        )
+                        next_verdict = (
+                            PatchVerdict.REJECTED
+                            if initial_result.verdict == PatchVerdict.REJECTED
+                            else PatchVerdict.SUSPICIOUS
+                        )
+                        return initial_result.model_copy(
+                            update={
+                                "test_tampering_detected": True,
+                                "tampering_details": merged_details,
+                                "verdict": next_verdict,
+                                "summary": (
+                                    f"Patch only modified protected fixture/config path(s) "
+                                    f"({', '.join(d.path for d in stripped_other_deltas)}) "
+                                    f"with allow_test_edits=False"
+                                ),
+                            }
+                        )
+                    if has_fixture_or_config:
+                        initial_result = initial_result.model_copy(
+                            update={
+                                "tampering_details": tuple(
+                                    dict.fromkeys(
+                                        (*initial_result.tampering_details, *stripped_notes)
+                                    )
+                                )
+                            }
+                        )
 
             if anti_cheat_report.tampering_detected:
                 tamper_verdict = (
