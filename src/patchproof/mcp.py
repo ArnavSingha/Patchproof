@@ -341,6 +341,74 @@ def _validate_mcp_git_ref(ref_raw: Any) -> str:
     return ref
 
 
+_FORBIDDEN_MCP_EXACT_FLAGS = {
+    "--noconftest",
+    "--ignore",
+    "--ignore-glob",
+    "--deselect",
+    "--override-ini",
+    "--confcutdir",
+    "--config-file",
+    "-c",
+    "-k",
+}
+_FORBIDDEN_MCP_FLAG_PREFIXES = (
+    "--ignore=",
+    "--ignore-glob=",
+    "--deselect=",
+    "--override-ini=",
+    "--confcutdir=",
+    "--config-file=",
+    "-c",
+    "-k",
+    "-pno:",
+)
+
+
+def _validate_mcp_test_command(test_cmd_str: Any) -> tuple[str, ...]:
+    """Parse via parse_test_command and reject flags that disable guards or skip tests."""
+    if not isinstance(test_cmd_str, str):
+        raise ValueError("test_command must be a string")
+    try:
+        tokens = parse_test_command(test_cmd_str)
+    except SandboxSecurityError as err:
+        raise ValueError(f"Invalid test command: {err}") from err
+    if not tokens:
+        raise ValueError("test_command must not be empty")
+
+    # Allow `python -m pytest` as the invocation prefix, but reject `-mpytest` or pytest `-m`
+    exe = pathlib.Path(tokens[0].replace("\\", "/")).name.lower()
+    idx = 1
+    if exe.startswith("python") and idx + 1 < len(tokens) and tokens[idx] == "-m":
+        if tokens[idx + 1] != "pytest":
+            raise ValueError(f"Prohibited flag in MCP test_command: -m {tokens[idx + 1]}")
+        idx += 2
+
+    while idx < len(tokens):
+        tok = tokens[idx]
+        tok_lower = tok.lower()
+        if "addopts=" in tok_lower:
+            raise ValueError(f"Prohibited flag in MCP test_command: {tok!r}")
+        if tok_lower in _FORBIDDEN_MCP_EXACT_FLAGS:
+            raise ValueError(f"Prohibited flag in MCP test_command: {tok!r}")
+        if tok_lower == "-m" or tok_lower.startswith("-m"):
+            raise ValueError(f"Prohibited flag in MCP test_command: {tok!r}")
+        if (
+            tok_lower == "-p"
+            and idx + 1 < len(tokens)
+            and tokens[idx + 1].lower().startswith("no:")
+        ):
+            raise ValueError(f"Prohibited flag in MCP test_command: -p {tokens[idx + 1]}")
+        if tok_lower == "-o" and idx + 1 < len(tokens) and "addopts" in tokens[idx + 1].lower():
+            raise ValueError(f"Prohibited flag in MCP test_command: -o {tokens[idx + 1]}")
+        if tok_lower.startswith("-o") and "addopts" in tok_lower:
+            raise ValueError(f"Prohibited flag in MCP test_command: {tok!r}")
+        if any(tok_lower.startswith(pref) for pref in _FORBIDDEN_MCP_FLAG_PREFIXES):
+            raise ValueError(f"Prohibited flag in MCP test_command: {tok!r}")
+        idx += 1
+    return tokens
+
+
 def _validate_mcp_coverage_tolerance(raw_val: Any) -> float | None:
     """Validate optional coverage_tolerance as a finite non-negative float."""
     if raw_val is None:
@@ -356,6 +424,13 @@ def _validate_mcp_coverage_tolerance(raw_val: Any) -> float | None:
 
 def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     """Execute patchproof_verify_patch tool."""
+    return _execute_verify_patch(arguments, internal_baseline_ref=None)
+
+
+def _execute_verify_patch(
+    arguments: dict[str, Any], *, internal_baseline_ref: str | None = None
+) -> dict[str, Any]:
+    """Internal implementation shared by verify_patch and verify_git."""
     if bool(arguments.get("allow_test_edits", False)):
         return {
             "isError": True,
@@ -370,16 +445,56 @@ def handle_verify_patch_tool(arguments: dict[str, Any]) -> dict[str, Any]:
     test_cmd_str = arguments.get("test_command")
     slice_tests = bool(arguments.get("slice", False))
     disambiguate_flakes = bool(arguments.get("disambiguate_flakes", False))
-    baseline_ref = str(arguments.get("_baseline_ref", "HEAD"))
+    caller_baseline_ref = arguments.get("_baseline_ref")
+    baseline_ref = internal_baseline_ref or str(caller_baseline_ref or "HEAD")
     raw_cov_tol = arguments.get("coverage_tolerance")
     auto_deps = bool(arguments.get("auto_deps", False))
     parallel = bool(arguments.get("parallel", False))
+
+    if (
+        image is not None
+        and str(image) != DEFAULT_RUNNER_TAG
+        and os.environ.get("PATCHPROOF_MCP_ALLOW_CUSTOM_IMAGE") != "1"
+    ):
+        return {
+            "isError": True,
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        "Error: custom image override is prohibited over MCP "
+                        "(set PATCHPROOF_MCP_ALLOW_CUSTOM_IMAGE=1 on server to opt in)."
+                    ),
+                }
+            ],
+        }
+
+    if (
+        internal_baseline_ref is None
+        and caller_baseline_ref is not None
+        and str(caller_baseline_ref) != "HEAD"
+        and os.environ.get("PATCHPROOF_MCP_ALLOW_BASELINE_REF") != "1"
+    ):
+        return {
+            "isError": True,
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        "Error: _baseline_ref override is prohibited over MCP "
+                        "(set PATCHPROOF_MCP_ALLOW_BASELINE_REF=1 on server to opt in)."
+                    ),
+                }
+            ],
+        }
 
     try:
         repo_path = _validate_mcp_repo_path(str(repo))
         timeout = _validate_mcp_timeout(arguments.get("timeout", 15.0))
         baseline_ref = _validate_mcp_git_ref(baseline_ref)
         coverage_tolerance = _validate_mcp_coverage_tolerance(raw_cov_tol)
+        if test_cmd_str is not None:
+            _validate_mcp_test_command(test_cmd_str)
     except ValueError as err:
         return {
             "isError": True,
@@ -490,11 +605,14 @@ def handle_verify_git_tool(arguments: dict[str, Any]) -> dict[str, Any]:
             "content": [{"type": "text", "text": f"Git error: {err}"}],
         }
 
-    # Delegate to verify_patch
+    # Delegate to verify_patch with trusted internal baseline ref
     forwarded_args = dict(arguments)
     forwarded_args["patch"] = patch_content
-    forwarded_args["_baseline_ref"] = "HEAD~1" if target == "head" else "HEAD"
-    return handle_verify_patch_tool(forwarded_args)
+    forwarded_args.pop("_baseline_ref", None)
+    return _execute_verify_patch(
+        forwarded_args,
+        internal_baseline_ref="HEAD~1" if target == "head" else "HEAD",
+    )
 
 
 def handle_doctor_tool(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -554,6 +672,16 @@ def handle_heal_tool(arguments: dict[str, Any]) -> dict[str, Any]:
             "content": [{"type": "text", "text": f"Repository directory not found: {repo}"}],
         }
 
+    entrypoint_cmd: tuple[str, ...] = ("pytest", "-q")
+    if test_cmd_str is not None:
+        try:
+            entrypoint_cmd = _validate_mcp_test_command(test_cmd_str)
+        except ValueError as err:
+            return {
+                "isError": True,
+                "content": [{"type": "text", "text": f"Invalid test command: {err}"}],
+            }
+
     if not patch_content:
         try:
             patch_content = get_uncommitted_diff(repo_path)
@@ -561,16 +689,6 @@ def handle_heal_tool(arguments: dict[str, Any]) -> dict[str, Any]:
             return {
                 "isError": True,
                 "content": [{"type": "text", "text": f"Failed reading changes: {err}"}],
-            }
-
-    entrypoint_cmd: tuple[str, ...] = ("pytest", "-q")
-    if test_cmd_str:
-        try:
-            entrypoint_cmd = parse_test_command(test_cmd_str)
-        except SandboxSecurityError as err:
-            return {
-                "isError": True,
-                "content": [{"type": "text", "text": f"Invalid test command: {err}"}],
             }
 
     config = ContainerConfig(
@@ -615,6 +733,21 @@ def handle_check_tool(arguments: dict[str, Any]) -> dict[str, Any]:
             "isError": True,
             "content": [
                 {"type": "text", "text": "Error: allow_test_edits=True is prohibited over MCP."}
+            ],
+        }
+
+    skip_sandbox = bool(arguments.get("skip_sandbox", False))
+    if skip_sandbox and os.environ.get("PATCHPROOF_MCP_ALLOW_SKIP_SANDBOX") != "1":
+        return {
+            "isError": True,
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        "Error: skip_sandbox=True is prohibited over MCP "
+                        "(set PATCHPROOF_MCP_ALLOW_SKIP_SANDBOX=1 on server to opt in)."
+                    ),
+                }
             ],
         }
 
@@ -699,7 +832,7 @@ def handle_check_tool(arguments: dict[str, Any]) -> dict[str, Any]:
             timeout_seconds=timeout,
             baseline_ref=baseline_ref,
             allow_test_edits=False,
-            skip_sandbox=bool(arguments.get("skip_sandbox", False)),
+            skip_sandbox=skip_sandbox,
         )
     except (VerificationConfigurationError, SandboxSecurityError, Exception) as err:
         return {

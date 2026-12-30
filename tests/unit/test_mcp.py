@@ -382,6 +382,7 @@ def test_check_tool_detects_secret_and_passes_clean_patch_skip_sandbox(
 ) -> None:
     """handle_check_tool runs static gates cleanly and short-circuits on secret leaks."""
     monkeypatch.setenv("PATCHPROOF_MCP_ALLOWED_ROOT", str(tmp_path))
+    monkeypatch.setenv("PATCHPROOF_MCP_ALLOW_SKIP_SANDBOX", "1")
     fake_tok = "ghp_" + "Q" * 40
     bad_patch = (
         "--- /dev/null\n"

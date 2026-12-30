@@ -289,8 +289,141 @@ class _TestFileAuditVisitor(ast.NodeVisitor):
         self.func_stack: list[str] = []
         self.func_assert_counts: dict[str, tuple[int, int]] = {}  # (total, tautological)
         self.suppressions: set[str] = set()
+        self.pytest_aliases: set[str] = {"pytest"}
+        self.unittest_aliases: set[str] = {"unittest"}
+        self.mark_aliases: set[str] = set()
+        self.skip_func_aliases: set[str] = set()
+        self.skip_exc_aliases: set[str] = set()
+
+    def _record_import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            bound = alias.asname or alias.name.split(".")[0]
+            if alias.name == "pytest":
+                self.pytest_aliases.add(bound)
+            elif alias.name == "pytest.mark" and alias.asname:
+                self.mark_aliases.add(alias.asname)
+            elif alias.name == "unittest":
+                self.unittest_aliases.add(bound)
+            elif alias.name == "unittest.case" and alias.asname:
+                self.unittest_aliases.add(alias.asname)
+
+    def _record_import_from(self, node: ast.ImportFrom) -> None:
+        mod = node.module or ""
+        for alias in node.names:
+            bound = alias.asname or alias.name
+            if mod == "pytest":
+                if alias.name == "mark":
+                    self.mark_aliases.add(bound)
+                elif alias.name in ("skip", "importorskip", "xfail"):
+                    self.skip_func_aliases.add(bound)
+            elif mod == "pytest.mark" and alias.name in ("skip", "skipif", "xfail"):
+                self.skip_func_aliases.add(bound)
+            elif mod in ("unittest", "unittest.case"):
+                if alias.name in ("skip", "skipIf", "skipUnless", "expectedFailure"):
+                    self.skip_func_aliases.add(bound)
+                elif alias.name == "SkipTest":
+                    self.skip_exc_aliases.add(bound)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        self._record_import(node)
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        self._record_import_from(node)
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets):
+            if self._is_suppression_expr(node.value) or (
+                isinstance(node.value, (ast.List, ast.Tuple))
+                and any(self._is_suppression_expr(elt) for elt in node.value.elts)
+            ):
+                val_repr = ast.unparse(node.value) if hasattr(ast, "unparse") else "pytestmark"
+                self.suppressions.add(f"<module> (pytestmark={val_repr})")
+        elif self._is_suppression_expr(node.value):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    self.skip_func_aliases.add(t.id)
+        self.generic_visit(node)
+
+    def visit_Module(self, node: ast.Module) -> None:
+        for stmt in node.body:
+            if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+                if self._is_suppression_expr(stmt.value):
+                    fn_repr = ast.unparse(stmt.value.func) if hasattr(ast, "unparse") else "skip"
+                    self.suppressions.add(f"<module> ({fn_repr})")
+        self.generic_visit(node)
+
+    def _is_suppression_expr(self, expr: ast.expr) -> bool:
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name):
+            if expr.func.id == "getattr" and len(expr.args) >= 2:
+                attr_arg = expr.args[1]
+                if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                    if attr_arg.value in (
+                        "skip",
+                        "skipif",
+                        "skipIf",
+                        "skipUnless",
+                        "xfail",
+                        "expectedFailure",
+                        "importorskip",
+                    ):
+                        return True
+        target = expr.func if isinstance(expr, ast.Call) else expr
+        if isinstance(target, ast.Call) and isinstance(target.func, ast.Name):
+            if target.func.id == "getattr" and len(target.args) >= 2:
+                attr_arg = target.args[1]
+                if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
+                    if attr_arg.value in (
+                        "skip",
+                        "skipif",
+                        "skipIf",
+                        "skipUnless",
+                        "xfail",
+                        "expectedFailure",
+                        "importorskip",
+                    ):
+                        return True
+        if isinstance(target, ast.Name):
+            return target.id in self.skip_func_aliases
+        if isinstance(target, ast.Attribute):
+            attr = target.attr
+            if attr in ("skip", "skipif", "skipIf", "skipUnless", "xfail", "expectedFailure"):
+                if isinstance(target.value, ast.Name):
+                    if (
+                        target.value.id in self.mark_aliases
+                        or target.value.id in self.unittest_aliases
+                    ):
+                        return True
+                if isinstance(target.value, ast.Attribute) and target.value.attr == "mark":
+                    if (
+                        isinstance(target.value.value, ast.Name)
+                        and target.value.value.id in self.pytest_aliases
+                    ):
+                        return True
+            if attr in ("skip", "importorskip", "xfail") and isinstance(target.value, ast.Name):
+                if target.value.id in self.pytest_aliases:
+                    return True
+            if attr == "skipTest":
+                return True
+        return False
+
+    def _is_skip_exception(self, exc: ast.expr | None) -> bool:
+        if exc is None:
+            return False
+        target = exc.func if isinstance(exc, ast.Call) else exc
+        if isinstance(target, ast.Name):
+            return target.id in self.skip_exc_aliases
+        if isinstance(target, ast.Attribute) and target.attr == "SkipTest":
+            if isinstance(target.value, ast.Name) and target.value.id in self.unittest_aliases:
+                return True
+        return False
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for dec in node.decorator_list:
+            dec_repr = ast.unparse(dec) if hasattr(ast, "unparse") else ""
+            if self._is_suppression_expr(dec):
+                self.suppressions.add(f"{node.name} ({dec_repr})")
         self.class_stack.append(node.name)
         self.generic_visit(node)
         self.class_stack.pop()
@@ -319,22 +452,43 @@ class _TestFileAuditVisitor(ast.NodeVisitor):
 
         qualname = f"{self.class_stack[-1]}.{node.name}" if self.class_stack else node.name
 
-        # Detect decorator suppressions: @pytest.mark.skip, @pytest.mark.xfail, @unittest.skip
+        # Save alias sets so local imports/assigns inside a function don't leak to siblings
+        saved_aliases = (
+            set(self.pytest_aliases),
+            set(self.unittest_aliases),
+            set(self.mark_aliases),
+            set(self.skip_func_aliases),
+            set(self.skip_exc_aliases),
+        )
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Import):
+                self._record_import(sub)
+            elif isinstance(sub, ast.ImportFrom):
+                self._record_import_from(sub)
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Assign) and self._is_suppression_expr(sub.value):
+                for t in sub.targets:
+                    if isinstance(t, ast.Name):
+                        self.skip_func_aliases.add(t.id)
+
+        # Detect decorator suppressions (including aliased imports and getattr tricks)
         decorators: list[str] = []
         for dec in node.decorator_list:
             dec_repr = ast.unparse(dec) if hasattr(ast, "unparse") else ""
             decorators.append(dec_repr)
-            if any(
-                s in dec_repr for s in ("pytest.mark.skip", "pytest.mark.xfail", "unittest.skip")
-            ):
+            if self._is_suppression_expr(dec):
                 self.suppressions.add(f"{qualname} ({dec_repr})")
 
-        # Detect in-body calls to pytest.skip()
+        # Detect in-body calls to pytest.skip(), aliases, importorskip, self.skipTest, SkipTest
         for sub in ast.walk(node):
-            if isinstance(sub, ast.Call):
-                func_repr = ast.unparse(sub.func) if hasattr(ast, "unparse") else ""
-                if "pytest.skip" in func_repr:
-                    self.suppressions.add(f"{qualname} (pytest.skip)")
+            if isinstance(sub, ast.Call) and self._is_suppression_expr(sub):
+                func_repr = ast.unparse(sub.func) if hasattr(ast, "unparse") else "skip"
+                self.suppressions.add(f"{qualname} ({func_repr})")
+            elif isinstance(sub, ast.Raise) and self._is_skip_exception(sub.exc):
+                exc_repr = (
+                    ast.unparse(sub.exc) if (sub.exc and hasattr(ast, "unparse")) else "SkipTest"
+                )
+                self.suppressions.add(f"{qualname} (raise {exc_repr})")
 
         if is_test:
             self.test_functions[qualname] = decorators
@@ -342,6 +496,13 @@ class _TestFileAuditVisitor(ast.NodeVisitor):
         self.func_stack.append(qualname)
         self.generic_visit(node)
         self.func_stack.pop()
+        (
+            self.pytest_aliases,
+            self.unittest_aliases,
+            self.mark_aliases,
+            self.skip_func_aliases,
+            self.skip_exc_aliases,
+        ) = saved_aliases
 
 
 def _audit_single_test_delta(
@@ -397,18 +558,22 @@ def _audit_single_test_delta(
         )
 
     weakened_targets: list[str] = []
-    for func_name, (_orig_tot, orig_taut) in orig_visitor.func_assert_counts.items():
-        if func_name not in patched_visitor.func_assert_counts:
-            continue
-        _p_tot, p_taut = patched_visitor.func_assert_counts[func_name]
-        if p_taut > orig_taut:
+    for func_name, (p_tot, p_taut) in patched_visitor.func_assert_counts.items():
+        if func_name in orig_visitor.func_assert_counts:
+            _orig_tot, orig_taut = orig_visitor.func_assert_counts[func_name]
+            if p_taut > orig_taut:
+                weakened_targets.append(func_name)
+        elif delta.change_type == ChangeType.ADD and p_tot > 0 and p_taut == p_tot:
             weakened_targets.append(func_name)
 
     orig_meaningful = orig_visitor.assert_count - orig_visitor.tautological_assert_count
     patched_meaningful = patched_visitor.assert_count - patched_visitor.tautological_assert_count
     file_weakened = (
         patched_visitor.tautological_assert_count > orig_visitor.tautological_assert_count
-        and patched_meaningful < orig_meaningful
+        and (
+            patched_meaningful < orig_meaningful
+            or (delta.change_type == ChangeType.ADD and patched_meaningful == 0)
+        )
     )
     if weakened_targets or file_weakened:
         target_label = ", ".join(weakened_targets) if weakened_targets else delta.path

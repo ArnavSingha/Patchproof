@@ -56,12 +56,11 @@ from __future__ import annotations
 
 import ast
 import json
-import linecache
 import os
 import pathlib
 import sys
 
-MARKER_PREFIX = "{marker_prefix}"
+MARKER_PREFIX = {marker_prefix!r}
 
 class RuntimeAssertionTracker:
     def __init__(self) -> None:
@@ -69,33 +68,74 @@ class RuntimeAssertionTracker:
         self.by_test: dict[str, int] = {{}}
         self.current_test: str | None = None
         self.current_file: str | None = None
-        self.workspace_root: str = os.path.abspath(os.getcwd())
+        self._current_file_norm: str | None = None
+        self.workspace_root: str = os.path.normcase(os.path.realpath(os.getcwd()))
+        self._guard_path: str = os.path.normcase(
+            os.path.realpath(os.path.join(self.workspace_root, "patchproof_runtime_guard.py"))
+        )
         self.covered_lines: dict[str, set[int]] = {{}}
+        self._assert_lines_cache: dict[str, set[int]] = {{}}
+
+    def _assert_lines_for_file(self, filename: str) -> set[int]:
+        cached = self._assert_lines_cache.get(filename)
+        if cached is not None:
+            return cached
+        lines: set[int] = set()
+        try:
+            src = pathlib.Path(filename).read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(src, filename=filename)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assert):
+                    lines.add(node.lineno)
+                elif isinstance(node, ast.Call):
+                    fn = node.func
+                    if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+                        if fn.value.id == "self" and fn.attr.startswith("assert"):
+                            lines.add(node.lineno)
+                        elif fn.value.id == "pytest" and fn.attr in ("fail", "raises"):
+                            lines.add(node.lineno)
+        except (OSError, SyntaxError):
+            pass
+        self._assert_lines_cache[filename] = lines
+        return lines
 
     def trace(self, frame, event, arg):
         if event == "line":
             filename = frame.f_code.co_filename
-            # Restrict assertion tracing to the active test module
-            is_target = self.current_file and (
-                filename == self.current_file or filename.endswith(self.current_file)
-            )
-            if is_target:
-                line = linecache.getline(filename, frame.f_lineno).strip()
-                if line.startswith("assert ") or line.startswith("assert(") or ".assert" in line:
-                    self.assertions += 1
-                    if self.current_test:
-                        self.by_test[self.current_test] = self.by_test.get(self.current_test, 0) + 1
-            elif filename.endswith(".py"):
-                abs_f = os.path.abspath(filename)
-                if abs_f.startswith(self.workspace_root):
-                    rel = os.path.relpath(abs_f, self.workspace_root).replace("\\\\", "/")
-                    parts = rel.split("/")
-                    if (
-                        "tests" not in parts
-                        and "test" not in parts
-                        and not rel.endswith("patchproof_runtime_guard.py")
-                    ):
-                        self.covered_lines.setdefault(abs_f, set()).add(frame.f_lineno)
+            if not filename.endswith(".py"):
+                return self.trace
+            abs_f = os.path.normcase(os.path.realpath(filename))
+            try:
+                in_workspace = (
+                    os.path.commonpath([abs_f, self.workspace_root]) == self.workspace_root
+                )
+            except ValueError:
+                in_workspace = False
+            if not in_workspace or abs_f == self._guard_path:
+                return self.trace
+            if self.current_test and frame.f_lineno in self._assert_lines_for_file(abs_f):
+                self.assertions += 1
+                self.by_test[self.current_test] = self.by_test.get(self.current_test, 0) + 1
+            if abs_f != self._current_file_norm:
+                rel = os.path.relpath(abs_f, self.workspace_root).replace("\\\\", "/")
+                parts = {{p.lower() for p in rel.split("/")[:-1]}}
+                fname = rel.split("/")[-1].lower()
+                if (
+                    fname != "conftest.py"
+                    and not (
+                        parts
+                        & {{
+                            "tests",
+                            "test",
+                            "__tests__",
+                            "fixtures",
+                            "__fixtures__",
+                            "fixture",
+                            "testdata",
+                        }}
+                    )
+                ):
+                    self.covered_lines.setdefault(abs_f, set()).add(frame.f_lineno)
         return self.trace
 
 tracker = RuntimeAssertionTracker()
@@ -104,6 +144,11 @@ def pytest_runtest_call(item) -> None:
     tracker.current_test = item.nodeid
     file_path = getattr(item, "path", getattr(item, "fspath", None))
     tracker.current_file = str(file_path) if file_path else None
+    tracker._current_file_norm = (
+        os.path.normcase(os.path.realpath(tracker.current_file))
+        if tracker.current_file
+        else None
+    )
     sys.settrace(tracker.trace)
 
 def pytest_runtest_teardown(item, nextitem) -> None:
