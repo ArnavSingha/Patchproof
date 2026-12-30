@@ -33,22 +33,26 @@ def test_parse_patch_never_crashes_on_arbitrary_text(raw_text: str) -> None:
     """parse_patch must either return a CanonicalPatch or raise InvalidPatchFormatError."""
     try:
         patch = parse_patch(raw_text)
-        assert patch.file_deltas is not None
-    except InvalidPatchFormatError:
-        pass
+        outcome_ok = patch.file_deltas is not None
+    except InvalidPatchFormatError as err:
+        outcome_ok = bool(str(err).strip())
+    assert outcome_ok, f"Invalid parse_patch outcome for {raw_text!r}"
 
 
 @given(raw_spec=st.text(max_size=200))
 @settings(max_examples=100, derandomize=True)
 def test_validate_pep508_requirement_never_crashes(raw_spec: str) -> None:
     """validate_pep508_requirement must only return a clean string or raise SandboxSecurityError."""
+    cleaned: str | None = None
+    err_msg: str | None = None
     try:
         cleaned = validate_pep508_requirement(raw_spec)
-        assert isinstance(cleaned, str)
-        assert cleaned == cleaned.strip()
-        assert not cleaned.startswith("-")
-    except SandboxSecurityError:
-        pass
+    except SandboxSecurityError as err:
+        err_msg = str(err).strip()
+    assert cleaned is None or isinstance(cleaned, str)
+    assert cleaned is None or cleaned == cleaned.strip()
+    assert cleaned is None or not cleaned.startswith("-")
+    assert cleaned is not None or bool(err_msg)
 
 
 @given(payload=st.binary(min_size=1, max_size=512))
