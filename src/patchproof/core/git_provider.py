@@ -284,7 +284,7 @@ def get_head_diff(repo_path: pathlib.Path | str) -> str:
         raise GitRepositoryError(f"Target path is not a Git repository: {resolved}")
 
     res = subprocess.run(
-        ["git", "show", "--format=", "HEAD"],
+        ["git", "show", "--first-parent", "-m", "--format=", "HEAD"],
         cwd=str(resolved),
         capture_output=True,
         text=True,

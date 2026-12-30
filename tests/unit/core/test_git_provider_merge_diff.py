@@ -1,0 +1,111 @@
+"""Regression tests for merge-commit HEAD diffs and factory evaluate --json."""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+from patchproof.core.git_provider import get_head_diff
+
+
+def _git(repo: pathlib.Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _init_repo(repo: pathlib.Path) -> None:
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    (repo / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-m", "initial")
+
+
+def test_get_head_diff_returns_diff_for_merge_commit(tmp_path: pathlib.Path) -> None:
+    _init_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "feat")
+    (tmp_path / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(tmp_path, "add", "app.py")
+    _git(tmp_path, "commit", "-m", "change value")
+    _git(tmp_path, "checkout", "main")
+    _git(tmp_path, "merge", "--no-ff", "feat", "-m", "Merge pull request #1")
+
+    diff = get_head_diff(tmp_path)
+    assert "app.py" in diff
+    assert "-VALUE = 1" in diff
+    assert "+VALUE = 2" in diff
+
+
+def test_factory_evaluate_head_json_on_merge_commit(
+    tmp_path: pathlib.Path,
+) -> None:
+    _init_repo(tmp_path)
+    _git(tmp_path, "checkout", "-b", "docs-change")
+    (tmp_path / "README.md").write_text("# Hello\n", encoding="utf-8")
+    _git(tmp_path, "add", "README.md")
+    _git(tmp_path, "commit", "-m", "add readme")
+    _git(tmp_path, "checkout", "main")
+    _git(tmp_path, "merge", "--no-ff", "docs-change", "-m", "Merge docs PR")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "patchproof",
+            "factory",
+            "evaluate",
+            "--head",
+            "--repo",
+            str(tmp_path),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    payload = json.loads(proc.stdout)
+    assert payload["lineage"] == "lineage_a"
+    assert "README.md" in payload["touched_files"]
+
+
+@pytest.mark.parametrize("flag", ["--git", "--head"])
+def test_factory_evaluate_json_emits_valid_json_when_no_changes(
+    tmp_path: pathlib.Path,
+    flag: str,
+) -> None:
+    _init_repo(tmp_path)
+    if flag == "--head":
+        _git(tmp_path, "commit", "--allow-empty", "-m", "empty commit")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "patchproof",
+            "factory",
+            "evaluate",
+            flag,
+            "--repo",
+            str(tmp_path),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    payload = json.loads(proc.stdout)
+    assert payload["lineage"] == "lineage_a"
+    assert payload["is_contained"] is True
+    assert payload["touched_files"] == []
