@@ -19,7 +19,14 @@ from patchproof.exceptions import (
     SandboxSecurityError,
     UnsupportedDockerEngineError,
 )
+from patchproof.models.sandbox import RegressionClassification
 from patchproof.reporting.certificate import export_certificate, generate_certificate
+from patchproof.reporting.tty_card import (
+    LiveGateCard,
+    _supports_unicode_box,
+    format_check_tty_summary,
+    should_use_tty_card,
+)
 
 
 def _format_check_text(report: CheckReport) -> str:
@@ -105,6 +112,10 @@ def handle_check(args: Namespace, cli_mod: ModuleType) -> int:
         return int(cli_mod.ExitCode.CLI_ERROR)
 
     baseline_ref = "HEAD~1" if args.head else "HEAD"
+    use_tty_card = should_use_tty_card(sys.stdout, json_mode=bool(args.json))
+    live_card = LiveGateCard(sys.stdout) if use_tty_card else None
+    if live_card is not None:
+        live_card.render_initial()
     try:
         report = run_patchproof_check(
             target_repo,
@@ -118,13 +129,20 @@ def handle_check(args: Namespace, cli_mod: ModuleType) -> int:
             baseline_ref=baseline_ref,
             allow_test_edits=bool(args.allow_test_edits),
             skip_sandbox=bool(args.skip_sandbox),
+            on_gate_event=live_card.update if live_card is not None else None,
         )
+    except SandboxSecurityError as err:
+        if live_card is not None:
+            live_card.update("sandbox", "fail", 0.0, "security error")
+        sys.stderr.write(f"patchproof: error: {err}\n")
+        return int(cli_mod.ExitCode.REJECTED)
     except (
         VerificationConfigurationError,
-        SandboxSecurityError,
         DockerUnavailableError,
         UnsupportedDockerEngineError,
     ) as err:
+        if live_card is not None:
+            live_card.update("sandbox", "fail", 0.0, "infrastructure error")
         sys.stderr.write(f"patchproof: error: {err}\n")
         return int(cli_mod.ExitCode.INFRASTRUCTURE_FAILURE)
 
@@ -153,11 +171,43 @@ def handle_check(args: Namespace, cli_mod: ModuleType) -> int:
             report.verification.result,
             patch_content=patch_content,
             base_commit=base_commit,
+            allow_unnonced_profile=False,
         )
         export_certificate(cert, pathlib.Path(args.cert))
 
     if args.json:
         sys.stdout.write(json.dumps(report.to_dict(), indent=2) + "\n")
+    elif use_tty_card:
+        preserved: int | None = None
+        regressions: int | None = None
+        if report.verification is not None:
+            res = report.verification.result
+            preserved = sum(
+                1
+                for tc in res.test_comparisons
+                if tc.classification == RegressionClassification.CLEAN_PRESERVATION
+            )
+            regressions = res.introduced_regressions_count
+        finding_rows = tuple(
+            (
+                f.gate,
+                f"{f.path}:{f.line}" if f.path and f.line else (f.path or "<diff>"),
+                f.message,
+            )
+            for f in report.findings
+        )
+        sys.stdout.write(
+            format_check_tty_summary(
+                verdict=report.verdict,
+                summary=report.summary,
+                files_touched=len(report.changed_files),
+                findings=finding_rows,
+                preserved_tests=preserved,
+                introduced_regressions=regressions,
+                use_color=True,
+                unicode_box=_supports_unicode_box(sys.stdout),
+            )
+        )
     else:
         sys.stdout.write(_format_check_text(report))
 

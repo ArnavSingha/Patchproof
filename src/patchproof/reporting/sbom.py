@@ -10,10 +10,22 @@ import json
 import logging
 import pathlib
 import re
+import tomllib
 from dataclasses import dataclass, field
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_PEP508_DEP_RE = re.compile(
+    r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
+    r"(\s*\[[^\]]*\])?"
+    r"\s*(?:\(([^)]*)\)|([=><~!].+|@\s*\S.*))?\s*$"
+)
+
+
+def _normalize_pkg_name(raw_name: str) -> str:
+    """Normalize Python package name per PEP 503."""
+    return re.sub(r"[-_.]+", "-", raw_name).lower()
 
 
 @dataclass(frozen=True)
@@ -63,7 +75,7 @@ def _parse_requirements_txt(content: str) -> dict[str, str]:
         hashes = [p for p in parts[1:] if p.startswith("--hash=")]
         match = re.match(r"^([a-zA-Z0-9_\-\.]+)(?:([=><~!].+))?$", pkg_spec)
         if match:
-            pkg = match.group(1).lower().replace("_", "-")
+            pkg = _normalize_pkg_name(match.group(1))
             spec = match.group(2) or "*"
             if spec.startswith("=="):
                 spec = spec[2:]
@@ -74,23 +86,38 @@ def _parse_requirements_txt(content: str) -> dict[str, str]:
 
 
 def _parse_pyproject_toml(content: str) -> dict[str, str]:
-    """Simple parser for pyproject.toml dependencies without full toml parser dependency."""
+    """Parse PEP 621 project.dependencies from pyproject.toml using stdlib tomllib."""
+    try:
+        data = tomllib.loads(content)
+    except tomllib.TOMLDecodeError:
+        return {}
+
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return {}
+
+    raw_deps = project.get("dependencies")
+    if not isinstance(raw_deps, list):
+        return {}
+
     deps: dict[str, str] = {}
-    in_deps_section = False
-    for line in content.splitlines():
-        stripped = line.strip()
-        if stripped in ("[project]", "dependencies = ["):
-            in_deps_section = True
+    for item in raw_deps:
+        if not isinstance(item, str):
             continue
-        if in_deps_section:
-            if stripped == "]":
-                in_deps_section = False
-                continue
-            match = re.match(r'^"([a-zA-Z0-9_\-\.]+)(?:([=><~!].+))?",?$', stripped)
-            if match:
-                pkg = match.group(1).lower().replace("_", "-")
-                spec = match.group(2) or "*"
-                deps[pkg] = spec
+        req_str = item.split(";", 1)[0].strip()
+        if not req_str:
+            continue
+        match = _PEP508_DEP_RE.match(req_str)
+        if not match:
+            continue
+        pkg = _normalize_pkg_name(match.group(1))
+        extras = (match.group(2) or "").strip()
+        raw_spec = match.group(3) if match.group(3) is not None else match.group(4)
+        base_spec = raw_spec.strip() if raw_spec and raw_spec.strip() else "*"
+        spec = f"{extras}{base_spec}" if extras and base_spec != "*" else (
+            f"{extras}" if extras else base_spec
+        )
+        deps[pkg] = spec
     return deps
 
 

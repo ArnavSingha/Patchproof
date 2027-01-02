@@ -333,7 +333,7 @@ def _render_verify_artifacts(
         pk_path = pathlib.Path(args.private_key)
         if not pk_path.is_file():
             sys.stderr.write(
-                f"patchproof: error: private key file not found: {args.private_key}\n"
+                "patchproof: error: private key file not found (check --private-key path)\n"
             )
             return int(cli_mod.ExitCode.CLI_ERROR)
         try:
@@ -376,6 +376,7 @@ def _render_verify_artifacts(
                 secret_key=args.secret_key,
                 private_key_pem=signing_key_pem,
                 signer_identity=args.signer_identity,
+                allow_unnonced_profile=False,
             )
             export_certificate(cert_obj, cert_out)
             if not args.json:

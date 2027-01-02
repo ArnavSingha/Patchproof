@@ -13,6 +13,8 @@ import pathlib
 import re
 import shutil
 import subprocess
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,7 +36,19 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _DIFF_HEADER_RE = re.compile(r"^\+\+\+\s+b/(.+)$")
+_MYPY_ERROR_RE = re.compile(r"^(.+?):(\d+)(?::\d+)?:\s*error:\s*(.*)$")
 _TOOL_TIMEOUT_SECONDS = 60.0
+
+
+def _filter_repo_files(repo_path: pathlib.Path, py_files: tuple[str, ...]) -> list[str]:
+    """Return only existing repository-relative Python files strictly inside repo_path."""
+    repo_root = repo_path.resolve()
+    safe: list[str] = []
+    for p in py_files:
+        candidate = (repo_root / p).resolve()
+        if candidate.is_file() and candidate.is_relative_to(repo_root):
+            safe.append(p)
+    return safe
 
 
 @dataclass(frozen=True)
@@ -129,7 +143,7 @@ def scan_added_lines_for_secrets(patch_content: str) -> tuple[CheckFinding, ...]
             candidate = header_match.group(1).strip()
             current_file = None if candidate == "/dev/null" else candidate.replace("\\", "/")
             continue
-        if not raw_line.startswith("+") or raw_line.startswith("+++"):
+        if not raw_line.startswith("+") or raw_line.startswith("+++ "):
             continue
         added_text = raw_line[1:]
         for label, pattern in _SECRET_PATTERNS:
@@ -156,12 +170,12 @@ def run_diff_scoped_ruff(
     ruff_bin = shutil.which("ruff")
     if ruff_bin is None:
         return False, ()
-    existing = [p for p in py_files if (repo_path / p).is_file()]
+    existing = _filter_repo_files(repo_path, py_files)
     if not existing:
         return False, ()
 
     proc = subprocess.run(
-        [ruff_bin, "check", "--no-cache", "--output-format", "json", *existing],
+        [ruff_bin, "check", "--no-cache", "--output-format", "json", "--", *existing],
         cwd=str(repo_path),
         capture_output=True,
         text=True,
@@ -221,7 +235,7 @@ def run_diff_scoped_mypy(
     mypy_bin = shutil.which("mypy")
     if mypy_bin is None:
         return False, ()
-    existing = [p for p in py_files if (repo_path / p).is_file()]
+    existing = _filter_repo_files(repo_path, py_files)
     if not existing:
         return False, ()
 
@@ -236,7 +250,7 @@ def run_diff_scoped_mypy(
         )
 
     proc = subprocess.run(
-        [mypy_bin, "--no-error-summary", "--explicit-package-bases", *existing],
+        [mypy_bin, "--no-error-summary", "--explicit-package-bases", "--", *existing],
         cwd=str(repo_path),
         env=env,
         capture_output=True,
@@ -252,20 +266,26 @@ def run_diff_scoped_mypy(
     findings: list[CheckFinding] = []
     for line in (proc.stdout + "\n" + proc.stderr).splitlines():
         cleaned = line.strip()
-        if not cleaned or "note:" in cleaned:
+        if not cleaned or ": note:" in cleaned:
             continue
-        if ": error:" in cleaned:
-            parts = cleaned.split(":", 2)
-            fpath = parts[0].strip().replace("\\", "/") if parts else None
-            line_no: int | None = None
-            if len(parts) >= 2 and parts[1].strip().isdigit():
-                line_no = int(parts[1].strip())
+        match = _MYPY_ERROR_RE.match(cleaned)
+        if match:
             findings.append(
                 CheckFinding(
                     gate="mypy",
                     severity="error",
-                    path=fpath,
-                    line=line_no,
+                    path=match.group(1).strip().replace("\\", "/"),
+                    line=int(match.group(2)),
+                    message=cleaned,
+                )
+            )
+        elif ": error:" in cleaned:
+            findings.append(
+                CheckFinding(
+                    gate="mypy",
+                    severity="error",
+                    path=None,
+                    line=None,
                     message=cleaned,
                 )
             )
@@ -291,8 +311,14 @@ def run_patchproof_check(
     baseline_ref: str = "HEAD",
     allow_test_edits: bool = False,
     skip_sandbox: bool = False,
+    on_gate_event: Callable[[str, str, float, str], None] | None = None,
 ) -> CheckReport:
     """Run unified `patchproof check` pipeline and return a single verdict."""
+
+    def _emit(gate: str, status: str, duration_ms: float = 0.0, detail: str = "") -> None:
+        if on_gate_event is not None:
+            on_gate_event(gate, status, duration_ms, detail)
+
     changed_files = extract_changed_files(patch_content)
     py_files = tuple(p for p in changed_files if p.endswith(".py"))
     gates_run: list[str] = []
@@ -300,16 +326,36 @@ def run_patchproof_check(
     findings: list[CheckFinding] = []
 
     if run_secrets:
+        _emit("secrets", "running")
+        t0 = time.perf_counter()
         gates_run.append("secrets")
-        findings.extend(scan_added_lines_for_secrets(patch_content))
+        secret_findings = scan_added_lines_for_secrets(patch_content)
+        findings.extend(secret_findings)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        _emit(
+            "secrets",
+            "fail" if secret_findings else "pass",
+            dt_ms,
+            f"{len(secret_findings)} hit(s)" if secret_findings else "clean",
+        )
     else:
         gates_skipped.append("secrets")
+        _emit("secrets", "skip", 0.0, "disabled")
 
     if run_lint:
+        _emit("ruff", "running")
+        t0 = time.perf_counter()
         ran_ruff, ruff_findings = run_diff_scoped_ruff(repo_path, py_files)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
         if ran_ruff:
             gates_run.append("ruff")
             findings.extend(ruff_findings)
+            _emit(
+                "ruff",
+                "fail" if ruff_findings else "pass",
+                dt_ms,
+                f"{len(ruff_findings)} issue(s)" if ruff_findings else "clean",
+            )
         else:
             gates_skipped.append("ruff")
             if strict and py_files:
@@ -320,14 +366,27 @@ def run_patchproof_check(
                         message="Strict mode: ruff is not installed or unavailable",
                     )
                 )
+                _emit("ruff", "fail", dt_ms, "unavailable (strict)")
+            else:
+                _emit("ruff", "skip", dt_ms, "no py files or unavailable")
     else:
         gates_skipped.append("ruff")
+        _emit("ruff", "skip", 0.0, "disabled")
 
     if run_mypy:
+        _emit("mypy", "running")
+        t0 = time.perf_counter()
         ran_mypy, mypy_findings = run_diff_scoped_mypy(repo_path, py_files)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
         if ran_mypy:
             gates_run.append("mypy")
             findings.extend(mypy_findings)
+            _emit(
+                "mypy",
+                "fail" if mypy_findings else "pass",
+                dt_ms,
+                f"{len(mypy_findings)} error(s)" if mypy_findings else "clean",
+            )
         else:
             gates_skipped.append("mypy")
             if strict and py_files:
@@ -338,10 +397,15 @@ def run_patchproof_check(
                         message="Strict mode: mypy is not installed or unavailable",
                     )
                 )
+                _emit("mypy", "fail", dt_ms, "unavailable (strict)")
+            else:
+                _emit("mypy", "skip", dt_ms, "no py files or unavailable")
     else:
         gates_skipped.append("mypy")
+        _emit("mypy", "skip", 0.0, "disabled")
 
     if findings:
+        _emit("sandbox", "skip", 0.0, "blocked by static gates")
         gate_names = sorted({f.gate for f in findings})
         return CheckReport(
             verdict=PatchVerdict.REJECTED,
@@ -357,6 +421,7 @@ def run_patchproof_check(
 
     if skip_sandbox:
         gates_skipped.append("sandbox")
+        _emit("sandbox", "skip", 0.0, "skipped")
         return CheckReport(
             verdict=PatchVerdict.ACCEPTED,
             summary="Static gates passed (sandbox verification skipped)",
@@ -366,6 +431,8 @@ def run_patchproof_check(
             gates_skipped=tuple(gates_skipped),
         )
 
+    _emit("sandbox", "running", 0.0, "zero-network Docker")
+    t0 = time.perf_counter()
     verifier = service or VerificationService()
     outcome = verifier.verify(
         VerificationRequest(
@@ -377,9 +444,17 @@ def run_patchproof_check(
             baseline_ref=baseline_ref,
         )
     )
+    dt_ms = (time.perf_counter() - t0) * 1000.0
     gates_run.append("sandbox")
+    verdict = outcome.result.verdict
+    sandbox_status = (
+        "pass"
+        if verdict == PatchVerdict.ACCEPTED
+        else ("warn" if verdict in (PatchVerdict.SUSPICIOUS, PatchVerdict.INCONCLUSIVE) else "fail")
+    )
+    _emit("sandbox", sandbox_status, dt_ms, verdict.value.upper())
     return CheckReport(
-        verdict=outcome.result.verdict,
+        verdict=verdict,
         summary=outcome.result.summary,
         changed_files=changed_files,
         findings=(),

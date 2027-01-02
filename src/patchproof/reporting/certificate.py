@@ -6,29 +6,52 @@ that code patches were evaluated in an isolated zero-network sandbox without reg
 
 from __future__ import annotations
 
+import base64
 import datetime
 import hashlib
 import hmac
 import json
 import os
 import pathlib
-from dataclasses import asdict, dataclass
+from enum import StrEnum
 from typing import Any
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+from pydantic import BaseModel, ConfigDict
 
 from patchproof.core.runtime_guard import extract_runtime_profile
 from patchproof.models.sandbox import ComparativeExecutionResult
-from patchproof.reporting.asymmetric import (
-    sign_payload_ed25519,
-    verify_payload_ed25519,
-)
+from patchproof.reporting.asymmetric import verify_payload_ed25519
 
 
-@dataclass(frozen=True)
-class ProofCertificate:
+class CertificateAlgorithm(StrEnum):
+    """Supported signing algorithms for Proof-of-Patch certificates."""
+
+    HMAC_SHA256 = "HMAC-SHA256"
+    ED25519 = "Ed25519"
+
+
+class CertificateVersion(StrEnum):
+    """Supported Proof-of-Patch certificate schema versions."""
+
+    V1_0 = "1.0"
+    V1_1 = "1.1"
+    V2_0 = "2.0"
+    V2_1 = "2.1"
+
+
+_VALID_ALGORITHMS = frozenset({CertificateAlgorithm.ED25519, CertificateAlgorithm.HMAC_SHA256})
+_ED25519_VERSIONS = frozenset({CertificateVersion.V2_0, CertificateVersion.V2_1})
+_HMAC_VERSIONS = frozenset({CertificateVersion.V1_0, CertificateVersion.V1_1})
+_CANONICAL_JSON_VERSIONS = frozenset({CertificateVersion.V1_1, CertificateVersion.V2_1})
+_LEGACY_VERSIONS = frozenset({CertificateVersion.V1_0, CertificateVersion.V2_0})
+
+
+class ProofCertificate(BaseModel):
     """Tamper-evident certificate of sandboxed patch verification."""
+
+    model_config = ConfigDict(frozen=True, strict=True)
 
     version: str
     patch_sha256: str
@@ -41,7 +64,7 @@ class ProofCertificate:
     created_at_iso: str
     signature: str
     anti_cheat_passed: bool = True
-    algorithm: str = "HMAC-SHA256"
+    algorithm: str = CertificateAlgorithm.HMAC_SHA256.value
     public_key_pem: str | None = None
     signer_identity: str | None = None
     assertion_baseline_count: int | None = None
@@ -50,7 +73,7 @@ class ProofCertificate:
 
     def to_dict(self) -> dict[str, Any]:
         """Convert certificate to serializable dictionary."""
-        return asdict(self)
+        return self.model_dump()
 
 
 def _compute_canonical_json_payload(
@@ -137,6 +160,8 @@ def generate_certificate(
     signer_identity: str | None = None,
     created_at: datetime.datetime | None = None,
     key_id: str | None = None,
+    runtime_guard_nonce: str | None = None,
+    allow_unnonced_profile: bool = True,
 ) -> ProofCertificate:
     """Generate signed Proof-of-Patch certificate for a comparative execution result."""
     if not private_key_pem and not secret_key and not os.environ.get("PATCHPROOF_HMAC_SECRET"):
@@ -160,32 +185,30 @@ def generate_certificate(
 
     base_count = getattr(result, "baseline_assertions_count", None)
     patch_count = getattr(result, "patched_assertions_count", None)
-    if isinstance(base_count, int) or isinstance(patch_count, int):
-        assert_base = base_count if isinstance(base_count, int) else None
-        assert_patch = patch_count if isinstance(patch_count, int) else None
-    else:
-        base_prof = extract_runtime_profile(result.baseline_result.stdout)
-        patch_prof = extract_runtime_profile(result.patched_result.stdout)
+    base_is_int = isinstance(base_count, int) and not isinstance(base_count, bool)
+    patch_is_int = isinstance(patch_count, int) and not isinstance(patch_count, bool)
+    if base_is_int or patch_is_int:
+        assert_base = base_count if base_is_int else None
+        assert_patch = patch_count if patch_is_int else None
+    elif runtime_guard_nonce or allow_unnonced_profile:
+        base_prof = extract_runtime_profile(
+            result.baseline_result.stdout,
+            nonce=runtime_guard_nonce,
+        )
+        patch_prof = extract_runtime_profile(
+            result.patched_result.stdout,
+            nonce=runtime_guard_nonce,
+        )
         assert_base = base_prof.executed_assertions if base_prof else None
         assert_patch = patch_prof.executed_assertions if patch_prof else None
+    else:
+        assert_base = None
+        assert_patch = None
 
+    pub_pem: str | None = None
     if private_key_pem:
-        algorithm = "Ed25519"
-        version = "2.1"
-
-        # Derive key_id from SPKI DER SHA-256 hex digest[:16] if not provided
-        if key_id is None:
-            priv_key = serialization.load_pem_private_key(
-                private_key_pem.encode("utf-8"),
-                password=None,
-            )
-            if not isinstance(priv_key, ed25519.Ed25519PrivateKey):
-                raise ValueError("Provided key is not an Ed25519 private key")
-            der_bytes = priv_key.public_key().public_bytes(
-                encoding=serialization.Encoding.DER,
-                format=serialization.PublicFormat.SubjectPublicKeyInfo,
-            )
-            key_id = hashlib.sha256(der_bytes).hexdigest()[:16]
+        algorithm = CertificateAlgorithm.ED25519.value
+        version = CertificateVersion.V2_1.value
 
         priv_key = serialization.load_pem_private_key(
             private_key_pem.encode("utf-8"),
@@ -193,7 +216,17 @@ def generate_certificate(
         )
         if not isinstance(priv_key, ed25519.Ed25519PrivateKey):
             raise ValueError("Provided key is not an Ed25519 private key")
-        pub_pem = priv_key.public_key().public_bytes(
+
+        public_key = priv_key.public_key()
+        # Derive key_id from SPKI DER SHA-256 hex digest[:16] if not provided
+        if key_id is None:
+            der_bytes = public_key.public_bytes(
+                encoding=serialization.Encoding.DER,
+                format=serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            key_id = hashlib.sha256(der_bytes).hexdigest()[:16]
+
+        pub_pem = public_key.public_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PublicFormat.SubjectPublicKeyInfo,
         ).decode("utf-8")
@@ -215,19 +248,17 @@ def generate_certificate(
             assertion_patched_count=assert_patch,
             created_at_iso=created_iso,
         )
-        sig = sign_payload_ed25519(payload, private_key_pem)
+        sig = base64.b64encode(priv_key.sign(payload)).decode("ascii")
 
     else:
-        algorithm = "HMAC-SHA256"
-        version = "1.1"
+        algorithm = CertificateAlgorithm.HMAC_SHA256.value
+        version = CertificateVersion.V1_1.value
         secret = secret_key or os.environ.get("PATCHPROOF_HMAC_SECRET")
 
         if not secret:
             raise ValueError(
                 "secret_key or PATCHPROOF_HMAC_SECRET must be set for HMAC-SHA256 signing"
             )
-
-        pub_pem = None
 
         payload = _compute_canonical_json_payload(
             version=version,
@@ -286,16 +317,16 @@ def verify_certificate(
       - "HMAC-SHA256" is only valid with ("1.0", "1.1")
     Any mismatched version/algorithm pair -> return False immediately.
     """
-    if cert.algorithm not in ("Ed25519", "HMAC-SHA256"):
+    if cert.algorithm not in _VALID_ALGORITHMS:
         return False
 
     # Algorithm must match version family
-    if cert.algorithm == "Ed25519" and cert.version not in ("2.0", "2.1"):
+    if cert.algorithm == CertificateAlgorithm.ED25519 and cert.version not in _ED25519_VERSIONS:
         return False
-    if cert.algorithm == "HMAC-SHA256" and cert.version not in ("1.0", "1.1"):
+    if cert.algorithm == CertificateAlgorithm.HMAC_SHA256 and cert.version not in _HMAC_VERSIONS:
         return False
 
-    if cert.version in ("1.1", "2.1"):
+    if cert.version in _CANONICAL_JSON_VERSIONS:
         payload = _compute_canonical_json_payload(
             version=cert.version,
             patch_sha256=cert.patch_sha256,
@@ -313,7 +344,7 @@ def verify_certificate(
             assertion_patched_count=cert.assertion_patched_count,
             created_at_iso=cert.created_at_iso,
         )
-    elif cert.version in ("1.0", "2.0"):
+    elif cert.version in _LEGACY_VERSIONS:
         # Legacy versions 1.0 and 2.0 use pipe-delimited payload
         payload = _compute_digest_payload(
             version=cert.version,
@@ -334,7 +365,7 @@ def verify_certificate(
     else:
         return False
 
-    if cert.algorithm == "Ed25519":
+    if cert.algorithm == CertificateAlgorithm.ED25519:
         target_pub = (
             public_key_pem
             if public_key_pem is not None
