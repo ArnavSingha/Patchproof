@@ -605,6 +605,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write Proof-of-Patch certificate JSON to path when sandbox runs",
     )
     check_parser.add_argument(
+        "--python-hash-seed",
+        type=int,
+        default=None,
+        metavar="SEED",
+        help=(
+            "Optional exact integer PYTHONHASHSEED (0-4294967295) applied identically "
+            "to baseline and patched Docker executions"
+        ),
+    )
+    check_parser.add_argument(
         "--json",
         action="store_true",
         help="Output unified check report as JSON",
