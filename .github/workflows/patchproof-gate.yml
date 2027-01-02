@@ -3,8 +3,17 @@ name: PatchProof PR Verification Gate
 on:
   pull_request:
     branches: [ main, master ]
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - ".github/ISSUE_TEMPLATE/**"
+
+concurrency:
+  group: patchproof-gate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -26,10 +35,12 @@ jobs:
           target: "head"
           slice: "true"
           anti_cheat: "true"
+          allow_test_edits: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'allow-test-edits') && 'true' || 'false' }}
           disambiguate_flakes: "true"
           parallel: "true"
           test_command: "pytest tests/unit -v -rA --ignore=tests/unit/core/test_git_isolation_and_untracked.py -k 'not test_audit_uses_baseline_ref_head_tilde_one and not test_reads_from_git_head_ignoring_dirty_worktree and not test_audit_reads_clean_head_in_git_repo_ignoring_dirty_worktree'"
           timeout: "300"
           memory_limit_mb: "2048"
+          python_hash_seed: "0"
           comment_pr: "true"
           github_token: ${{ secrets.GITHUB_TOKEN }}

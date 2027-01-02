@@ -10,7 +10,16 @@ from __future__ import annotations
 import ast
 import copy
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 from typing import Any
+
+
+class MutantStatus(StrEnum):
+    """Evaluation status of a synthesized mutant."""
+
+    KILLED = "killed"
+    SURVIVED = "survived"
+    PENDING = "pending"
 
 
 @dataclass(frozen=True)
@@ -24,6 +33,15 @@ class Mutant:
     mutated_source: str
     killed: bool | None = None
 
+    @property
+    def status(self) -> MutantStatus:
+        """Return tri-state evaluation status derived from ``killed``."""
+        if self.killed is True:
+            return MutantStatus.KILLED
+        if self.killed is False:
+            return MutantStatus.SURVIVED
+        return MutantStatus.PENDING
+
 
 @dataclass(frozen=True)
 class DifferentialMutationReport:
@@ -34,9 +52,15 @@ class DifferentialMutationReport:
     survived_mutants: int
     mutation_score: float
     mutants: tuple[Mutant, ...] = ()
+    pending_mutants: int = 0
 
     def is_sufficiently_killed(self, threshold_pct: float = 70.0) -> bool:
-        """True if the proportion of killed mutants meets or exceeds threshold."""
+        """True if evaluated mutants meet threshold and none remain unevaluated."""
+        if self.total_mutants == 0:
+            return True
+        evaluated = self.killed_mutants + self.survived_mutants
+        if evaluated == 0 or self.pending_mutants > 0:
+            return False
         return self.mutation_score >= threshold_pct
 
     def to_dict(self) -> dict[str, Any]:
@@ -45,6 +69,7 @@ class DifferentialMutationReport:
             "total_mutants": self.total_mutants,
             "killed_mutants": self.killed_mutants,
             "survived_mutants": self.survived_mutants,
+            "pending_mutants": self.pending_mutants,
             "mutation_score": self.mutation_score,
             "mutants": [asdict(m) for m in self.mutants],
         }
@@ -208,11 +233,14 @@ def score_mutation_results(mutants: list[Mutant]) -> DifferentialMutationReport:
             survived_mutants=0,
             mutation_score=100.0,
             mutants=(),
+            pending_mutants=0,
         )
 
     killed = sum(1 for m in mutants if m.killed is True)
-    survived = total - killed
-    score = (killed / total) * 100.0
+    survived = sum(1 for m in mutants if m.killed is False)
+    pending = sum(1 for m in mutants if m.killed is None)
+    evaluated = killed + survived
+    score = (killed / evaluated) * 100.0 if evaluated > 0 else 0.0
 
     return DifferentialMutationReport(
         total_mutants=total,
@@ -220,4 +248,5 @@ def score_mutation_results(mutants: list[Mutant]) -> DifferentialMutationReport:
         survived_mutants=survived,
         mutation_score=score,
         mutants=tuple(mutants),
+        pending_mutants=pending,
     )

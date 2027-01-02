@@ -18,6 +18,10 @@ inputs:
     description: "Enforce Anti-Cheat test tampering guard (reject test deletions/assertion drops)"
     required: false
     default: "true"
+  allow_test_edits:
+    description: "Allow modifications to existing test files during verification (decoupled from anti_cheat; major violations remain fail-closed)"
+    required: false
+    default: "false"
   disambiguate_flakes:
     description: "Re-run introduced regressions 3x in sandbox to filter non-deterministic flakes"
     required: false
@@ -38,6 +42,9 @@ inputs:
   memory_limit_mb:
     description: "Container memory limit in MB (128-4096, default: 1024)"
     required: false
+  python_hash_seed:
+    description: "Optional exact integer PYTHONHASHSEED (0-4294967295) applied identically to baseline and patched containers"
+    required: false
   html_report:
     description: "Path to output standalone visual HTML evidence report"
     required: false
@@ -50,7 +57,7 @@ inputs:
     description: "Optional path to output signed in-toto v1.0 DSSE attestation envelope"
     required: false
   private_key:
-    description: "Optional Ed25519 private key file or PEM string to cryptographically sign the certificate"
+    description: "Optional Ed25519 private key file path to cryptographically sign the certificate"
     required: false
   signer_identity:
     description: "Signer identity URI or handle (e.g. github.com/owner/repo/ci)"
@@ -118,12 +125,14 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_SLICE: ${{ inputs.slice }}
         INPUT_ANTI_CHEAT: ${{ inputs.anti_cheat }}
+        INPUT_ALLOW_TEST_EDITS: ${{ inputs.allow_test_edits }}
         INPUT_DISAMBIGUATE_FLAKES: ${{ inputs.disambiguate_flakes }}
         INPUT_PARALLEL: ${{ inputs.parallel }}
         INPUT_TEST_COMMAND: ${{ inputs.test_command }}
         INPUT_IMAGE: ${{ inputs.image }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
         INPUT_MEMORY_LIMIT_MB: ${{ inputs.memory_limit_mb }}
+        INPUT_PYTHON_HASH_SEED: ${{ inputs.python_hash_seed }}
         INPUT_HTML_REPORT: ${{ inputs.html_report }}
         INPUT_CERT: ${{ inputs.cert }}
         INPUT_IN_TOTO: ${{ inputs.in_toto }}
@@ -141,7 +150,7 @@ runs:
           ARGS+=("--slice")
         fi
 
-        if [ "$INPUT_ANTI_CHEAT" = "false" ]; then
+        if [ "$INPUT_ALLOW_TEST_EDITS" = "true" ] || [ "$INPUT_ANTI_CHEAT" = "false" ]; then
           ARGS+=("--allow-test-edits")
         fi
 
@@ -167,6 +176,10 @@ runs:
 
         if [ -n "$INPUT_MEMORY_LIMIT_MB" ]; then
           ARGS+=("--memory-limit-mb" "$INPUT_MEMORY_LIMIT_MB")
+        fi
+
+        if [ -n "$INPUT_PYTHON_HASH_SEED" ]; then
+          ARGS+=("--python-hash-seed" "$INPUT_PYTHON_HASH_SEED")
         fi
 
         if [ -n "$INPUT_HTML_REPORT" ]; then

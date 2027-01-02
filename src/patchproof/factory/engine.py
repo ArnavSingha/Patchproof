@@ -120,6 +120,38 @@ class FactoryEngine:
 
     def operator_approve(self, result: FactoryRunResult) -> FactoryRunResult:
         """Human operator approves a Lineage B run for production shipment."""
+        if result.lineage != FactoryLineage.LINEAGE_B:
+            raise ValueError(
+                f"Cannot operator-approve run '{result.run_id}': "
+                f"expected lineage {FactoryLineage.LINEAGE_B.value!r}, "
+                f"got {result.lineage.value!r}"
+            )
+        if result.status != HybridLoopState.PASSED:
+            raise ValueError(
+                f"Cannot operator-approve run '{result.run_id}': "
+                f"expected status {HybridLoopState.PASSED.value!r}, "
+                f"got {result.status.value!r}"
+            )
+        if result.shipped_to_production is True:
+            raise ValueError(
+                f"Cannot operator-approve run '{result.run_id}': "
+                "run has already been shipped to production"
+            )
+        if result.operator_approval_required is False:
+            raise ValueError(
+                f"Cannot operator-approve run '{result.run_id}': "
+                "run does not require operator approval"
+            )
+        if not result.provenance_signature or not result.provenance_key:
+            raise ValueError(
+                f"Cannot operator-approve run '{result.run_id}': "
+                "missing Ed25519 provenance signature or public key"
+            )
+        if result.blast_radius.lineage != FactoryLineage.LINEAGE_B:
+            raise ValueError(
+                f"Cannot operator-approve run '{result.run_id}': "
+                f"blast radius lineage is {result.blast_radius.lineage.value!r}, expected lineage_b"
+            )
         return FactoryRunResult(
             run_id=result.run_id,
             lineage=result.lineage,
