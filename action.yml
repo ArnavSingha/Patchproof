@@ -42,6 +42,9 @@ inputs:
   memory_limit_mb:
     description: "Container memory limit in MB (128-4096, default: 1024)"
     required: false
+  python_hash_seed:
+    description: "Optional exact integer PYTHONHASHSEED (0-4294967295) applied identically to baseline and patched containers"
+    required: false
   html_report:
     description: "Path to output standalone visual HTML evidence report"
     required: false
@@ -129,6 +132,7 @@ runs:
         INPUT_IMAGE: ${{ inputs.image }}
         INPUT_TIMEOUT: ${{ inputs.timeout }}
         INPUT_MEMORY_LIMIT_MB: ${{ inputs.memory_limit_mb }}
+        INPUT_PYTHON_HASH_SEED: ${{ inputs.python_hash_seed }}
         INPUT_HTML_REPORT: ${{ inputs.html_report }}
         INPUT_CERT: ${{ inputs.cert }}
         INPUT_IN_TOTO: ${{ inputs.in_toto }}
@@ -172,6 +176,10 @@ runs:
 
         if [ -n "$INPUT_MEMORY_LIMIT_MB" ]; then
           ARGS+=("--memory-limit-mb" "$INPUT_MEMORY_LIMIT_MB")
+        fi
+
+        if [ -n "$INPUT_PYTHON_HASH_SEED" ]; then
+          ARGS+=("--python-hash-seed" "$INPUT_PYTHON_HASH_SEED")
         fi
 
         if [ -n "$INPUT_HTML_REPORT" ]; then
