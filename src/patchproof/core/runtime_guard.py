@@ -76,6 +76,7 @@ class RuntimeAssertionTracker:
         )
         self.covered_lines: dict[str, set[int]] = {{}}
         self._assert_lines_cache: dict[str, set[int]] = {{}}
+        self._assert_line_kinds_cache: dict[str, tuple[set[int], set[int]]] = {{}}
         self._path_info_cache: dict[str, tuple[str, bool, bool]] = {{}}
 
     def _path_info(self, filename: str) -> tuple[str, bool, bool]:
@@ -117,37 +118,58 @@ class RuntimeAssertionTracker:
         self._path_info_cache[filename] = info
         return info
 
-    def _assert_lines_for_file(self, filename: str) -> set[int]:
-        cached = self._assert_lines_cache.get(filename)
+    def _assert_line_kinds_for_file(self, filename: str) -> tuple[set[int], set[int]]:
+        cached = self._assert_line_kinds_cache.get(filename)
         if cached is not None:
             return cached
-        lines: set[int] = set()
+        stmt_lines: set[int] = set()
+        call_lines: set[int] = set()
         try:
             src = pathlib.Path(filename).read_text(encoding="utf-8", errors="replace")
             tree = ast.parse(src, filename=filename)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Assert):
-                    lines.add(node.lineno)
+                    stmt_lines.add(node.lineno)
                 elif isinstance(node, ast.Call):
                     fn = node.func
                     if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
                         if fn.value.id == "self" and fn.attr.startswith("assert"):
-                            lines.add(node.lineno)
+                            call_lines.add(node.lineno)
                         elif fn.value.id == "pytest" and fn.attr in ("fail", "raises"):
-                            lines.add(node.lineno)
+                            call_lines.add(node.lineno)
         except (OSError, SyntaxError):
             pass
-        self._assert_lines_cache[filename] = lines
-        return lines
+        result = (stmt_lines, call_lines)
+        self._assert_line_kinds_cache[filename] = result
+        return result
+
+    def _assert_lines_for_file(self, filename: str) -> set[int]:
+        cached = self._assert_lines_cache.get(filename)
+        if cached is not None:
+            return cached
+        stmt_lines, call_lines = self._assert_line_kinds_for_file(filename)
+        combined = stmt_lines | call_lines
+        self._assert_lines_cache[filename] = combined
+        return combined
 
     def trace(self, frame, event, arg):
         if event == "line":
             abs_f, in_workspace, is_cov = self._path_info(frame.f_code.co_filename)
             if not in_workspace:
                 return self.trace
-            if self.current_test and frame.f_lineno in self._assert_lines_for_file(abs_f):
-                self.assertions += 1
-                self.by_test[self.current_test] = self.by_test.get(self.current_test, 0) + 1
+            if self.current_test:
+                stmt_lines, call_lines = self._assert_line_kinds_for_file(abs_f)
+                co_name = getattr(frame.f_code, "co_name", "")
+                nested = co_name in (
+                    "<genexpr>",
+                    "<listcomp>",
+                    "<setcomp>",
+                    "<dictcomp>",
+                    "<lambda>",
+                )
+                if frame.f_lineno in call_lines or (not nested and frame.f_lineno in stmt_lines):
+                    self.assertions += 1
+                    self.by_test[self.current_test] = self.by_test.get(self.current_test, 0) + 1
             if is_cov and abs_f != self._current_file_norm:
                 self.covered_lines.setdefault(abs_f, set()).add(frame.f_lineno)
         return self.trace

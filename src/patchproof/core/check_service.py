@@ -20,9 +20,11 @@ from typing import Any
 
 from patchproof.core.normalizer import parse_patch
 from patchproof.core.verification_service import (
+    VerificationConfigurationError,
     VerificationOutcome,
     VerificationRequest,
     VerificationService,
+    _validate_python_hash_seed,
 )
 from patchproof.models.sandbox import PatchVerdict, RegressionClassification
 
@@ -311,6 +313,7 @@ def run_patchproof_check(
     baseline_ref: str = "HEAD",
     allow_test_edits: bool = False,
     skip_sandbox: bool = False,
+    python_hash_seed: int | None = None,
     on_gate_event: Callable[[str, str, float, str], None] | None = None,
 ) -> CheckReport:
     """Run unified `patchproof check` pipeline and return a single verdict."""
@@ -318,6 +321,11 @@ def run_patchproof_check(
     def _emit(gate: str, status: str, duration_ms: float = 0.0, detail: str = "") -> None:
         if on_gate_event is not None:
             on_gate_event(gate, status, duration_ms, detail)
+
+    try:
+        _validate_python_hash_seed(python_hash_seed)
+    except ValueError as err:
+        raise VerificationConfigurationError(f"configuration error: {err}") from err
 
     changed_files = extract_changed_files(patch_content)
     py_files = tuple(p for p in changed_files if p.endswith(".py"))
@@ -442,6 +450,7 @@ def run_patchproof_check(
             slice_tests=slice_tests,
             allow_test_edits=allow_test_edits,
             baseline_ref=baseline_ref,
+            python_hash_seed=python_hash_seed,
         )
     )
     dt_ms = (time.perf_counter() - t0) * 1000.0

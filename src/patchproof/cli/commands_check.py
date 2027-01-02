@@ -73,6 +73,24 @@ def handle_check(args: Namespace, cli_mod: ModuleType) -> int:
         )
         return int(cli_mod.ExitCode.CLI_ERROR)
 
+    if args.cert is not None:
+        if not str(args.cert).strip():
+            sys.stderr.write("patchproof: error: --cert path cannot be empty\n")
+            return int(cli_mod.ExitCode.CLI_ERROR)
+        if pathlib.Path(args.cert).is_dir():
+            sys.stderr.write("patchproof: error: --cert path must be a file, not a directory\n")
+            return int(cli_mod.ExitCode.CLI_ERROR)
+        if args.skip_sandbox:
+            sys.stderr.write(
+                "patchproof: error: --cert cannot be used together with --skip-sandbox\n"
+            )
+            return int(cli_mod.ExitCode.CLI_ERROR)
+        if not os.environ.get("PATCHPROOF_HMAC_SECRET"):
+            sys.stderr.write(
+                "patchproof: error: PATCHPROOF_HMAC_SECRET is required for --cert\n"
+            )
+            return int(cli_mod.ExitCode.CLI_ERROR)
+
     try:
         if args.staged:
             patch_content = cli_mod.get_staged_diff(target_repo)
@@ -129,15 +147,20 @@ def handle_check(args: Namespace, cli_mod: ModuleType) -> int:
             baseline_ref=baseline_ref,
             allow_test_edits=bool(args.allow_test_edits),
             skip_sandbox=bool(args.skip_sandbox),
+            python_hash_seed=getattr(args, "python_hash_seed", None),
             on_gate_event=live_card.update if live_card is not None else None,
         )
+    except VerificationConfigurationError as err:
+        if live_card is not None:
+            live_card.update("sandbox", "fail", 0.0, "configuration error")
+        sys.stderr.write(f"patchproof: error: {err}\n")
+        return int(cli_mod.ExitCode.CLI_ERROR)
     except SandboxSecurityError as err:
         if live_card is not None:
             live_card.update("sandbox", "fail", 0.0, "security error")
         sys.stderr.write(f"patchproof: error: {err}\n")
         return int(cli_mod.ExitCode.REJECTED)
     except (
-        VerificationConfigurationError,
         DockerUnavailableError,
         UnsupportedDockerEngineError,
     ) as err:
@@ -147,11 +170,6 @@ def handle_check(args: Namespace, cli_mod: ModuleType) -> int:
         return int(cli_mod.ExitCode.INFRASTRUCTURE_FAILURE)
 
     if args.cert and report.verification is not None:
-        if not os.environ.get("PATCHPROOF_HMAC_SECRET"):
-            sys.stderr.write(
-                "patchproof: error: PATCHPROOF_HMAC_SECRET is required for --cert\n"
-            )
-            return int(cli_mod.ExitCode.CLI_ERROR)
         base_commit: str | None = None
         try:
             rev_res = subprocess.run(
@@ -167,13 +185,17 @@ def handle_check(args: Namespace, cli_mod: ModuleType) -> int:
                 base_commit = rev_res.stdout.strip()
         except (subprocess.SubprocessError, OSError):
             base_commit = None
-        cert = generate_certificate(
-            report.verification.result,
-            patch_content=patch_content,
-            base_commit=base_commit,
-            allow_unnonced_profile=False,
-        )
-        export_certificate(cert, pathlib.Path(args.cert))
+        try:
+            cert = generate_certificate(
+                report.verification.result,
+                patch_content=patch_content,
+                base_commit=base_commit,
+                allow_unnonced_profile=False,
+            )
+            export_certificate(cert, pathlib.Path(args.cert))
+        except (OSError, ValueError) as err:
+            sys.stderr.write(f"patchproof: error: failed to write certificate: {err}\n")
+            return int(cli_mod.ExitCode.CLI_ERROR)
 
     if args.json:
         sys.stdout.write(json.dumps(report.to_dict(), indent=2) + "\n")
